@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import ClassVar
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 
 # Module-level shared cache for valid interaction types (derived from Config at import time)
@@ -118,6 +118,9 @@ class RelationshipState(BaseModel):
     rituals: list[str] = Field(default_factory=list)
     conflict_mode: bool = False
     recent_reply_records: list[dict] = Field(default_factory=list)
+    active_layer: str | None = None
+    sticky_layer_turns: int = 0
+    _resolved_request: object | None = PrivateAttr(default=None)
 
 
 class MemoryFragment(BaseModel):

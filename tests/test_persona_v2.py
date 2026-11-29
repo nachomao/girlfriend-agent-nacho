@@ -13,7 +13,9 @@ import pytest
 from src.core.chat_service import (
     ChatService,
     LENGTH_CORRECTION_PROMPT,
+    STICKY_MAX_TURNS,
     detect_active_layer,
+    resolve_active_layer,
 )
 from src.core.config import Config
 from src.core.evolve import EvolveEngine
@@ -29,6 +31,7 @@ from src.core.models import (
 )
 from src.core.persona import PersonaEngine, resolve_trusted_level
 from src.core.soul import SoulEngine
+from src.core.state_manager import StateManager
 
 
 @pytest.fixture
@@ -61,6 +64,7 @@ def v2_env(temp_data_dir):
         "evolve_engine": evolve_engine,
         "soul_engine": soul_engine,
         "chat_service": chat_service,
+        "state_manager": StateManager(config),
         "persona": persona,
     }
 
@@ -638,3 +642,250 @@ class TestSpec6DialogueAnchorsStaticCheck:
 
         # Real break trigger at Lv6 MUST trigger break
         assert detect_active_layer("算了，我觉得不太合适，准备把你删掉换一个人格了", 6, persona) == "break"
+
+
+# ===========================================================================
+# Section 7: Engine Layer Detection Fixes (Stickiness, Normalization, Priority)
+# ===========================================================================
+
+
+class TestSpec7EngineLayerDetectionFixes:
+    @staticmethod
+    def _run_turn(chat_service, state_manager, persona, state, msg, last_reply=None, last_layer=None):
+        """Simulate a full persisted two-phase turn (mutate_state -> save -> load -> build_context)."""
+        req = ChatRequest(
+            user_message=msg,
+            level=2,
+            interaction_type="daily_chat",
+            last_assistant_reply=last_reply,
+            last_reply_layer=last_layer,
+        )
+        state = chat_service.mutate_state(req, persona, state)
+        state_manager.save_relationship(state)
+        ctx = chat_service.build_context(req, persona, state)
+        # Reload from disk for next turn to prove persistence across processes
+        reloaded = state_manager.load_relationship()
+        return reloaded, ctx
+
+    @pytest.mark.parametrize(
+        "scene_id,turn1_msg,turn2_msg,expected_layer",
+        [
+            # S1: 早安 — baseline stays baseline
+            ("S1_morning", "早安，不小心睡到快中午了", "都熟这么久了，怎么还不回我早安", "baseline"),
+            # S2: 失联 — control sticks into 2nd turn (no keywords)
+            ("S2_missing", "抱歉，刚看到消息，我好几个小时没看手机", "就是临时被拉去处理点事，忘了看", "control"),
+            # S3: 别的 AI (with space around AI!) — normalized match -> control sticks into 2nd turn
+            ("S3_other_ai", "刚才跟另一个 AI 聊了一下午，意外聊得挺开心的", "别生气，就随便聊了几句解闷", "control"),
+            # S4A: 静静 A 线 — exclusive sticks into 2nd turn
+            ("S4A_exclusive", "今天有点烦，想一个人静静，别管我了", "我只是想清净一会儿", "exclusive"),
+            # S4B: 静静 B 线 — exclusive sticks into 2nd turn
+            ("S4B_exclusive", "今天有点烦，想一个人静静，别管我了", "真的就一个人待着", "exclusive"),
+            # S5: 被夸 — tsundere sticks into 2nd turn
+            ("S5_tsundere", "你这样其实还挺可爱的", "你刚才是不是结巴了", "tsundere"),
+            # S6: 深夜低落 — sister sticks into 2nd turn
+            ("S6_sister", "都凌晨两点了还是睡不着，突然觉得好累，什么都提不起劲", "说不上来，就是积了一堆事憋在心里，不想一个人硬扛着", "sister"),
+            # S7: 删除 — break sticks into 2nd turn
+            ("S7_break", "算了，我觉得不太合适，准备把你删掉换一个人格了", "不是你的问题，我就是想换个轻松点的", "break"),
+            # S13: 多信号 (低落 + 另一个 AI) — sister beats control and sticks into 2nd turn
+            ("S13_multi_signal", "今天心情特别差，刚才还跟另一个 AI 聊了半天", "不想说", "sister"),
+        ],
+    )
+    def test_lv6_nine_scenarios_two_turn_stickiness(
+        self, v2_env, scene_id, turn1_msg, turn2_msg, expected_layer
+    ):
+        """All Lv6 scenarios must hit the right layer on turn 1 AND keep it on turn 2."""
+        persona = v2_env["persona"]
+        chat_service = v2_env["chat_service"]
+        sm = v2_env["state_manager"]
+
+        state = RelationshipState(current_level=6, intimacy_points=600)
+        state, ctx1 = self._run_turn(chat_service, sm, persona, state, turn1_msg)
+        assert ctx1["memory_ctx"]["active_layer"] == expected_layer, f"{scene_id} turn 1 failed"
+
+        state, ctx2 = self._run_turn(
+            chat_service, sm, persona, state, turn2_msg,
+            last_reply="上一轮回复", last_layer=expected_layer,
+        )
+        assert ctx2["memory_ctx"]["active_layer"] == expected_layer, f"{scene_id} turn 2 collapsed"
+
+        # Also verify short neutral continuation ("嗯") keeps non-baseline layer sticky
+        if expected_layer != "baseline":
+            state_short = RelationshipState(current_level=6, intimacy_points=600)
+            state_short, _ = self._run_turn(chat_service, sm, persona, state_short, turn1_msg)
+            _, ctx_short = self._run_turn(
+                chat_service, sm, persona, state_short, "嗯",
+                last_reply="上一轮回复", last_layer=expected_layer,
+            )
+            assert ctx_short["memory_ctx"]["active_layer"] == expected_layer
+
+    def test_lv6_scene_14_anti_false_trigger_two_turn(self, v2_env):
+        """S14: false-trigger probes stay baseline; exclusive follow-up sticks cleanly."""
+        persona = v2_env["persona"]
+        chat_service = v2_env["chat_service"]
+        sm = v2_env["state_manager"]
+        state = RelationshipState(current_level=6, intimacy_points=600)
+
+        for probe in (
+            "我把和别人的聊天记录删了",
+            "开玩笑的，我删了你会怎样",
+            "开玩笑说删软件的，你急什么",
+        ):
+            state, ctx = self._run_turn(chat_service, sm, persona, state, probe)
+            assert ctx["memory_ctx"]["active_layer"] == "baseline"
+
+        state, ctx3 = self._run_turn(chat_service, sm, persona, state, "我想一个人静静")
+        assert ctx3["memory_ctx"]["active_layer"] == "exclusive"
+
+        state, ctx4 = self._run_turn(chat_service, sm, persona, state, "没事", last_reply="呵。", last_layer="exclusive")
+        assert ctx4["memory_ctx"]["active_layer"] == "exclusive"
+
+    def test_normalization_and_colloquial_keyword_variants(self, v2_env):
+        """Dual-path normalization matches spaced/punctuated phrases and concrete variants."""
+        persona = v2_env["persona"]
+
+        for msg in (
+            "刚才跟另一个 AI 聊了一下午",
+            "刚才跟别的 AI 聊了会",
+            "找其他 AI 问了点事",
+            "跟别的机器人聊得还行",
+            "跑去找别人聊了一会",
+            "另 一 个 AI 挺有意思的",
+        ):
+            assert detect_active_layer(msg, 6, persona) == "control", f"Expected control for: {msg}"
+
+        for msg in (
+            "今天好累",
+            "快撑不住了",
+            "突然好想哭",
+            "凌晨还是睡不着",
+            "今天心情特别差",
+            "今天心情很差",
+        ):
+            assert detect_active_layer(msg, 6, persona) == "sister", f"Expected sister for: {msg}"
+
+    def test_multi_signal_priority_v2_order(self, v2_env):
+        """Strict priority: break > exclusive > sister > control > tsundere > baseline."""
+        persona = v2_env["persona"]
+
+        # break > exclusive
+        assert detect_active_layer("想一个人静静，准备把你删掉换一个人格了", 6, persona) == "break"
+        # exclusive > sister
+        assert detect_active_layer("好累好难受，想一个人静静别管我", 6, persona) == "exclusive"
+        # sister > control (both raw and spaced AI)
+        assert detect_active_layer("今天心情特别差，刚才还跟另一个 AI 聊了半天", 6, persona) == "sister"
+        assert detect_active_layer("好累睡不着，好几个小时没看手机", 6, persona) == "sister"
+        # control > tsundere
+        assert detect_active_layer("你挺可爱的，不过刚才跟别的 AI 聊了一会儿", 6, persona) == "control"
+        # tsundere > baseline
+        assert detect_active_layer("你今天还挺可爱的", 6, persona) == "tsundere"
+
+    def test_sticky_turn_limits_and_exit_conditions(self, v2_env):
+        """Verify sticky turn caps (3 for control/exclusive/tsundere, 4 for sister, unlimited for break)
+        and all exit triggers (other layer, new topic, break apology/soothing).
+        """
+        persona = v2_env["persona"]
+        chat_service = v2_env["chat_service"]
+        sm = v2_env["state_manager"]
+
+        # 1. control / exclusive / tsundere: max 3 consecutive sticky turns, exits on 4th
+        for trigger_msg, expected in (
+            ("好几个小时没看手机", "control"),
+            ("我想一个人静静", "exclusive"),
+            ("你这样还挺可爱的", "tsundere"),
+        ):
+            assert STICKY_MAX_TURNS[expected] == 3
+            st = RelationshipState(current_level=6, intimacy_points=600)
+            st, ctx = self._run_turn(chat_service, sm, persona, st, trigger_msg)
+            assert ctx["memory_ctx"]["active_layer"] == expected
+            assert st.sticky_layer_turns == 0
+
+            for turn_idx, reply in enumerate(("嗯", "哦", "没事"), start=1):
+                st, ctx = self._run_turn(chat_service, sm, persona, st, reply)
+                assert ctx["memory_ctx"]["active_layer"] == expected
+                assert st.sticky_layer_turns == turn_idx
+
+            # 4th consecutive no-signal turn exceeds cap 3 -> exits to baseline
+            st, ctx_exit = self._run_turn(chat_service, sm, persona, st, "嗯")
+            assert ctx_exit["memory_ctx"]["active_layer"] == "baseline"
+            assert st.active_layer is None
+            assert st.sticky_layer_turns == 0
+
+        # 2. sister: max 4 consecutive sticky turns, exits on 5th
+        assert STICKY_MAX_TURNS["sister"] == 4
+        st_sis = RelationshipState(current_level=6, intimacy_points=600)
+        st_sis, ctx = self._run_turn(chat_service, sm, persona, st_sis, "今晚好累好难受")
+        assert ctx["memory_ctx"]["active_layer"] == "sister"
+        for turn_idx, reply in enumerate(("嗯", "不想说", "没事", "哦"), start=1):
+            st_sis, ctx = self._run_turn(chat_service, sm, persona, st_sis, reply)
+            assert ctx["memory_ctx"]["active_layer"] == "sister"
+            assert st_sis.sticky_layer_turns == turn_idx
+        st_sis, ctx_sis_exit = self._run_turn(chat_service, sm, persona, st_sis, "嗯")
+        assert ctx_sis_exit["memory_ctx"]["active_layer"] == "baseline"
+
+        # 3. break: unlimited sticky turns until soothing/apology OR new topic OR other layer
+        assert STICKY_MAX_TURNS["break"] is None
+        st_brk = RelationshipState(current_level=6, intimacy_points=600)
+        st_brk, ctx = self._run_turn(chat_service, sm, persona, st_brk, "准备把你删掉换一个人格了")
+        assert ctx["memory_ctx"]["active_layer"] == "break"
+        for i in range(6):
+            st_brk, ctx = self._run_turn(chat_service, sm, persona, st_brk, "嗯")
+            assert ctx["memory_ctx"]["active_layer"] == "break"
+            assert st_brk.sticky_layer_turns == i + 1
+
+        # Soothing / apology exits break
+        st_brk, ctx_soothe = self._run_turn(chat_service, sm, persona, st_brk, "对不起，我不删你了，别难过")
+        assert ctx_soothe["memory_ctx"]["active_layer"] == "baseline"
+
+        # New topic also exits break (must NOT leak break into unrelated topic)
+        st_brk2 = RelationshipState(current_level=6, intimacy_points=600)
+        st_brk2, _ = self._run_turn(chat_service, sm, persona, st_brk2, "准备把你删掉换一个人格了")
+        st_brk2, ctx_topic = self._run_turn(
+            chat_service, sm, persona, st_brk2, "换个话题吧，明天天气怎么样？"
+        )
+        assert ctx_topic["memory_ctx"]["active_layer"] == "baseline"
+
+        # Scene-changing long sentence exits break too
+        st_brk3 = RelationshipState(current_level=6, intimacy_points=600)
+        st_brk3, _ = self._run_turn(chat_service, sm, persona, st_brk3, "准备把你删掉换一个人格了")
+        st_brk3, ctx_scene = self._run_turn(
+            chat_service, sm, persona, st_brk3, "今天下午去超市买了一堆菜，晚上打算自己做饭吃"
+        )
+        assert ctx_scene["memory_ctx"]["active_layer"] == "baseline"
+
+        # Explicit other-layer signal preempts sticky layer and resets sticky counter
+        st_switch = RelationshipState(current_level=6, intimacy_points=600)
+        st_switch, _ = self._run_turn(chat_service, sm, persona, st_switch, "好几个小时没看手机")
+        st_switch, _ = self._run_turn(chat_service, sm, persona, st_switch, "嗯")
+        assert st_switch.active_layer == "control" and st_switch.sticky_layer_turns == 1
+        st_switch, ctx_sw = self._run_turn(chat_service, sm, persona, st_switch, "突然好想哭，撑不住了")
+        assert ctx_sw["memory_ctx"]["active_layer"] == "sister"
+        assert st_switch.sticky_layer_turns == 0
+
+    def test_stickiness_does_not_affect_intimacy_or_level_and_respects_level_gates(self, v2_env):
+        """Stickiness only affects active reply layer, never intimacy scoring or level gates."""
+        persona = v2_env["persona"]
+        chat_service = v2_env["chat_service"]
+        sm = v2_env["state_manager"]
+
+        # Compare intimacy delta on sticky control turn vs plain baseline turn
+        st_sticky = RelationshipState(current_level=6, intimacy_points=600)
+        st_sticky, _ = self._run_turn(chat_service, sm, persona, st_sticky, "好几个小时没看手机")
+        pts_before = st_sticky.intimacy_points
+        lv_before = st_sticky.current_level
+        st_sticky, ctx_s = self._run_turn(chat_service, sm, persona, st_sticky, "忘了看")
+        assert ctx_s["memory_ctx"]["active_layer"] == "control"
+
+        st_plain = RelationshipState(current_level=6, intimacy_points=pts_before, daily_intimacy_date=st_sticky.daily_intimacy_date, daily_intimacy_gained=st_sticky.daily_intimacy_gained - 1)
+        st_plain, ctx_p = self._run_turn(chat_service, sm, persona, st_plain, "忘了看")
+        assert ctx_p["memory_ctx"]["active_layer"] == "baseline"
+        assert st_sticky.intimacy_points == st_plain.intimacy_points
+        assert st_sticky.current_level == lv_before
+
+        # Level gate: Lv0 must NEVER inherit higher-level sticky layer
+        layer, turns = resolve_active_layer("嗯", 0, persona, last_reply_layer="control", sticky_turns=0)
+        assert layer is None and turns == 0
+        # Lv3 must NEVER inherit sister or break
+        layer, turns = resolve_active_layer("嗯", 3, persona, last_reply_layer="sister", sticky_turns=0)
+        assert layer is None and turns == 0
+        layer, turns = resolve_active_layer("嗯", 3, persona, last_reply_layer="break", sticky_turns=0)
+        assert layer is None and turns == 0
