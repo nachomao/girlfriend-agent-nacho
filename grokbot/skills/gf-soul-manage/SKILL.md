@@ -14,7 +14,7 @@ python3 ~/girlfriend-agent/grokbot/gf_soul_cli.py init \
   --summary "<INITIAL_SELF_SUMMARY>"
 ```
 
-Available templates: `default`, `gentle`, `tsundere`, `lively`, `intellectual`, `little_sister`, `custom_skeleton`.
+Available templates: `default`, `gentle`, `tsundere`, `lively`, `intellectual`, `little_sister`, `custom_skeleton`, `yandere_cold`.
 
 ## Inspect Status, Context, Diaries, Revisions, and SQS Score
 

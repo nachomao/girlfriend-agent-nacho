@@ -126,6 +126,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         user_message=args.message,
         level=args.level,
         interaction_type=args.type,
+        last_assistant_reply=args.last_reply,
+        last_reply_layer=args.last_layer,
     )
     rel = chat_service.mutate_state(req, rt["persona"], rt["relationship"])
     rt["state_manager"].save_relationship(rel)
@@ -151,6 +153,8 @@ def cmd_chat(args: argparse.Namespace) -> None:
         "graph_context": ctx["memory_ctx"].get("graph_context", ""),
         "emotion_trend": ctx["memory_ctx"].get("emotion_trend", {}),
         "soul_context": ctx["memory_ctx"].get("soul_context", {}),
+        "active_layer": ctx["memory_ctx"].get("active_layer", "baseline"),
+        "trusted_level": rel.current_level,
     }
     if args.json:
         _print_output(payload, True)
@@ -382,6 +386,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_chat.add_argument("--topics", default="", help="Comma-separated topics for session memory")
     p_chat.add_argument("--emotion", default="", help="Brief user emotion summary")
     p_chat.add_argument("--json", action="store_true")
+    p_chat.add_argument("--last-reply", default=None, help="Assistant's previous reply text (reply-record loop)")
+    p_chat.add_argument("--last-layer", default=None, help="Active layer of the assistant's previous reply")
     p_chat.set_defaults(func=cmd_chat)
 
     # remember

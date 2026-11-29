@@ -19,7 +19,7 @@
 3. 如果返回 `ready: true`：
    - 仔细阅读 `planner_prompt` 中的活跃目标、工作队列、未闭环事项、近期用户情绪趋势、预算提示和防死循环警告。
    - 如果 `forced_action` 为 `introspect`，直接执行 `gf-soul-reflect` 流程。
-   - 否则从 `allowed_actions` 中选定 1 个最能提升陪伴质量或推进未闭环事项的动作（例如准备一条温柔的后续关心 `care_plan`、梳理未闭环目标 `nudge_focus`、或使用你自带的网页搜索了解用户最近感兴趣的话题）。
+   - 否则从 `allowed_actions` 中选定 1 个最能提升陪伴质量或推进未闭环事项的动作（例如准备一条符合当前人格模板基调的隐蔽记挂/盯防关注点 `care_plan`（绝不生成甜腻或顺从规则）、梳理未闭环目标 `nudge_focus`、或使用你自带的网页搜索了解用户最近感兴趣的话题）。
    - 执行完成后，必须运行 `python3 ~/girlfriend-agent/grokbot/gf_soul_cli.py planner commit --action <动作> --reason "<原因>" --outcome success --detail "<结果>" --discovery "<下次聊天可自然分享的1句发现/关心>"`。
 4. 本次 Routine 是静默后台思考：**不要主动给用户发消息**，把成果存进 `discovery` 等待下次用户找你聊天时自然带出。
 ```
