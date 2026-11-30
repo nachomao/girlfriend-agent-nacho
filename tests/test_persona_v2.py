@@ -419,8 +419,8 @@ class TestSpec5ChatServiceLoadingAndCorrection:
 
         # Lv0
         s0 = pe.resolve_speech_style(persona, 0)
-        assert s0["greeting"] == "嗯。"
-        assert s0["farewell"] == "嗯。"
+        assert s0["greeting"] == "嗯，在啊，干嘛。"
+        assert s0["farewell"] == "嗯，去吧。"
         assert s0["comfort"] == ""
         assert s0["jealousy"] == ""
 
@@ -428,7 +428,7 @@ class TestSpec5ChatServiceLoadingAndCorrection:
         for lv in (1, 2):
             s = pe.resolve_speech_style(persona, lv)
             assert s["greeting"] == "嗯，挺能睡的。"
-            assert s["farewell"] == "嗯。"
+            assert s["farewell"] == "嗯，去吧。"
             assert s["comfort"] == ""
             assert s["jealousy"] == ""
 
