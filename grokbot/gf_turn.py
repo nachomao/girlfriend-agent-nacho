@@ -80,7 +80,7 @@ def _layer_directive(level: int, layer: str) -> tuple[str, str]:
         return "我（严禁自称姐姐）", "完整傲娇层已触发：必须出现短暂结巴否认+赶人，暗藏高兴、禁止变甜；被夸后第二轮继续否认时，回呛必须对准他刚才的夸奖本身（如「才…才没有。你别耍嘴皮子。」/别拍马屁/少来这套），禁止无对象指令与跨场景串词。"
     if layer == "tsundere" and level == 1:
         return "我（严禁自称姐姐）", "傲娇雏形已触发（Lv1）：冷淡否认并支开对方，不结巴。"
-    return "我（严禁自称姐姐）", "基线层（日常）：保持极冷短句/碎句，绝不因高等级变甜，不解释。"
+    return "我（严禁自称姐姐）", "基线层（日常）：冷淡但必须回话、接住对方话里的具体内容，不回无内容空句，绝不因高等级变甜，不解释。"
 
 
 def _run_audit(data_dir: str | None) -> None:
@@ -221,7 +221,7 @@ def main() -> None:
                 f"- 语言红线：简体中文、零表情、无甜词（啦/哦/呢；唯一例外：姐姐层安慰时可用软性语气词与叠词）、绝不提脚本或AI\n"
             )
             fallback_path.write_text(
-                f"=== GF_TURN_FALLBACK ===\n上次同步等级：Lv{final_lv}。保持极冷短句，只称「你」、自称「我」、禁表情禁甜词、绝不出戏。\n",
+                f"=== GF_TURN_FALLBACK ===\n上次同步等级：Lv{final_lv}。冷淡但必须回话、接住对方话里的具体内容，不回无内容空句，只称「你」、自称「我」、禁表情禁甜词、绝不出戏。\n",
                 encoding="utf-8",
             )
 
@@ -247,7 +247,7 @@ def main() -> None:
     if fallback_path.is_file():
         print(fallback_path.read_text(encoding="utf-8"))
     else:
-        print("=== GF_TURN_FALLBACK ===\n保持极冷短句，只称「你」、自称「我」、禁表情禁甜词、绝不出戏。")
+        print("=== GF_TURN_FALLBACK ===\n冷淡但必须回话、接住对方话里的具体内容，不回无内容空句，只称「你」、自称「我」、禁表情禁甜词、绝不出戏。")
     print(f"# fallback_reason: {last_err}", file=sys.stderr)
 
 
