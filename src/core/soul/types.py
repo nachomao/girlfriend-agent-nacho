@@ -57,6 +57,11 @@ PLANNER_ACTIONS: tuple[dict[str, object], ...] = (
         "description": "Synthesize recent user emotions/topics/graph into a thoughtful proactive care note or follow-up check-in for next chat.",
     },
     {
+        "name": "outreach",
+        "layer": 2,
+        "description": "Send ONE proactive follow-up message to the user about an unclosed open loop. Only allowed when the prepare output's outreach gate says allowed=true; follow its candidates and limits exactly.",
+    },
+    {
         "name": "propose_evolution",
         "layer": 2,
         "description": "Propose a risk-tiered self-improvement (behavioral procedural rule, probe target, or behavior change) grounded in verified experience.",

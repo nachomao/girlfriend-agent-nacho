@@ -15,6 +15,8 @@ import json
 import os
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
@@ -222,11 +224,208 @@ def cmd_correct(args: argparse.Namespace) -> None:
     _print_output(res, True)
 
 
+
+# ---------------------------------------------------------------------------
+# Proactive outreach gate (SoulFrame, decided 2026-12-01)
+# Rules: Lv2+ only (Lv2 = strongest loops only, Lv3+ also ordinary loops);
+# 09:00-22:30 Asia/Shanghai; >=8h cooldown; daily cap 1 (Lv5+: 2);
+# a loop may be followed at most once; a user mute phrase silences 14 days.
+# ---------------------------------------------------------------------------
+_OUTREACH_TZ = ZoneInfo("Asia/Shanghai")
+_OUTREACH_MUTE_PHRASES = ("别发了", "别再发了", "不要再发", "别主动找我", "不要主动联系", "停止主动")
+_OUTREACH_STRONG_IMPORTANCE = 0.7
+
+
+def _outreach_data_dir(args: argparse.Namespace) -> Path:
+    raw = args.data_dir or os.environ.get("GIRLFRIEND_AGENT_DATA") or "~/.girlfriend-agent"
+    return Path(raw).expanduser()
+
+
+def _outreach_state_path(data_dir: Path) -> Path:
+    return data_dir / "outreach_state.json"
+
+
+def _outreach_load_state(data_dir: Path) -> dict[str, Any]:
+    try:
+        return json.loads(_outreach_state_path(data_dir).read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+
+
+def _outreach_save_state(data_dir: Path, state: dict[str, Any]) -> None:
+    _outreach_state_path(data_dir).write_text(
+        json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _outreach_loop_key(text: str) -> str:
+    return text.strip().lower()[:80]
+
+
+def _outreach_muted_until(data_dir: Path, now: datetime) -> datetime | None:
+    sess_dir = data_dir / "data" / "session_memory"
+    latest: float | None = None
+    try:
+        files = sorted(sess_dir.glob("turn_*.json"), key=lambda f: f.stat().st_mtime, reverse=True)
+    except Exception:
+        return None
+    for f in files[:60]:
+        try:
+            mt = f.stat().st_mtime
+        except Exception:
+            continue
+        if now.timestamp() - mt > 14 * 86400:
+            break
+        try:
+            text = f.read_text(encoding="utf-8", errors="ignore")
+        except Exception:
+            continue
+        if any(ph in text for ph in _OUTREACH_MUTE_PHRASES):
+            latest = mt
+            break
+    if latest is None:
+        return None
+    return datetime.fromtimestamp(latest, tz=timezone.utc) + timedelta(days=14)
+
+
+def _compute_outreach(rt: dict[str, Any], args: argparse.Namespace, res: dict[str, Any]) -> dict[str, Any]:
+    now = datetime.now(_OUTREACH_TZ)
+    out: dict[str, Any] = {"allowed": False, "reason": "", "candidates": []}
+    if not res.get("ready") or res.get("forced_action"):
+        out["reason"] = "planner-not-ready"
+        return out
+    data_dir = _outreach_data_dir(args)
+    # relationship level
+    level = 0
+    try:
+        rel = json.loads((data_dir / "config" / "relationship.json").read_text(encoding="utf-8"))
+        level = int(rel.get("current_level") or 0)
+    except Exception:
+        pass
+    out["level"] = level
+    if level < 2:
+        out["reason"] = "level-too-low"
+        return out
+    # time window 09:00-22:30
+    minutes = now.hour * 60 + now.minute
+    if minutes < 9 * 60 or minutes >= 22 * 60 + 30:
+        out["reason"] = "outside-window"
+        return out
+    state = _outreach_load_state(data_dir)
+    # mute
+    muted_until = _outreach_muted_until(data_dir, now)
+    stored_mute = state.get("muted_until")
+    if stored_mute:
+        try:
+            su = datetime.fromisoformat(str(stored_mute))
+            if muted_until is None or su > muted_until:
+                muted_until = su
+        except Exception:
+            pass
+    if muted_until is not None and now.astimezone(timezone.utc) < muted_until:
+        out["reason"] = "muted"
+        out["muted_until"] = muted_until.isoformat()
+        return out
+    # cooldown 8h
+    last_sent = state.get("last_sent_at")
+    if last_sent:
+        try:
+            ls = datetime.fromisoformat(str(last_sent))
+            if (now - ls).total_seconds() < 8 * 3600:
+                out["reason"] = "cooldown"
+                return out
+        except Exception:
+            pass
+    # daily cap
+    cap = 2 if level >= 5 else 1
+    sent_today = int((state.get("sent") or {}).get(now.strftime("%Y-%m-%d"), 0))
+    if sent_today >= cap:
+        out["reason"] = "daily-cap"
+        return out
+    # candidates from episodic open loops
+    followed = {_outreach_loop_key(str(k)) for k in state.get("followed_keys", [])}
+    try:
+        store = rt["soul_engine"].planner.store
+        records = store.list_episodic_records(limit=30)
+        try:
+            resolved = {str(k) for k in store.get_runtime_state().planner_progress.resolved_loop_keys}
+        except Exception:
+            resolved = set()
+    except Exception:
+        records, resolved = [], set()
+    meta: dict[str, dict[str, Any]] = {}
+    for r in records:
+        try:
+            created = datetime.fromisoformat(str(r.get("created_at")))
+        except Exception:
+            continue
+        imp = float(r.get("importance") or 0.0)
+        for item in r.get("open_loops") or []:
+            text = str(item).strip()
+            if not text:
+                continue
+            key = _outreach_loop_key(text)
+            cur = meta.get(key)
+            if cur is None:
+                meta[key] = {"key": key, "summary": text, "created": created, "importance": imp}
+            else:
+                cur["importance"] = max(cur["importance"], imp)
+                if created > cur["created"]:
+                    cur["created"] = created
+    cands: list[dict[str, Any]] = []
+    for key, m in meta.items():
+        if key in resolved or key in followed:
+            continue
+        strength = "strong" if m["importance"] >= _OUTREACH_STRONG_IMPORTANCE else "ordinary"
+        age_h = (now.astimezone(timezone.utc) - m["created"].astimezone(timezone.utc)).total_seconds() / 3600
+        if strength == "strong" and age_h > 7 * 24:
+            continue
+        if strength == "ordinary" and age_h > 48:
+            continue
+        if level == 2 and strength != "strong":
+            continue
+        cands.append({"key": key, "summary": m["summary"], "strength": strength, "age_hours": round(age_h, 1)})
+    cands.sort(key=lambda c: (0 if c["strength"] == "strong" else 1, c["age_hours"]))
+    out["candidates"] = cands[:3]
+    out["max_strength"] = "ordinary" if level >= 3 else "strong"
+    if not cands:
+        out["reason"] = "no-candidates"
+        return out
+    out["allowed"] = True
+    out["reason"] = "ok"
+    return out
+
+
+def _record_outreach(args: argparse.Namespace) -> None:
+    data_dir = _outreach_data_dir(args)
+    state = _outreach_load_state(data_dir)
+    now = datetime.now(_OUTREACH_TZ)
+    state["last_sent_at"] = now.isoformat()
+    sent = state.get("sent") or {}
+    today = now.strftime("%Y-%m-%d")
+    sent[today] = int(sent.get(today, 0)) + 1
+    state["sent"] = {k: v for k, v in sent.items() if k >= (now - timedelta(days=7)).strftime("%Y-%m-%d")}
+    hook = (args.hook or "").strip()
+    if hook:
+        followed = state.get("followed_keys", [])
+        key = _outreach_loop_key(hook)
+        if key not in followed:
+            followed.append(key)
+        state["followed_keys"] = followed[-200:]
+    _outreach_save_state(data_dir, state)
+
+
 def cmd_planner(args: argparse.Namespace) -> None:
     rt = _build_runtime(args.data_dir)
     planner = rt["soul_engine"].planner
     if args.subcmd == "prepare":
         res = planner.prepare_planner_turn(ignore_presence=args.ignore_presence)
+        try:
+            res["outreach"] = _compute_outreach(rt, args, res)
+        except Exception as exc:  # gate must never break the planner
+            res["outreach"] = {"allowed": False, "reason": f"gate-error:{exc}", "candidates": []}
+        if not res["outreach"].get("allowed") and isinstance(res.get("allowed_actions"), list):
+            res["allowed_actions"] = [a for a in res["allowed_actions"] if a != "outreach"]
     elif args.subcmd == "commit":
         plan = [p.strip() for p in (args.plan or "").split("|") if p.strip()]
         res = planner.commit_planner_turn(
@@ -239,6 +438,11 @@ def cmd_planner(args: argparse.Namespace) -> None:
             goal_plan=plan,
             planner_source="grokbot_routine",
         )
+        if args.action.strip().lower() == "outreach" and res.get("ok", True):
+            try:
+                _record_outreach(args)
+            except Exception:
+                pass
     else:
         res = planner.run_planner_step(ignore_presence=args.ignore_presence)
     _print_output(res, True)
@@ -427,6 +631,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pc.add_argument("--discovery", default="")
     p_pc.add_argument("--new-goal", default="")
     p_pc.add_argument("--plan", default="", help="Pipe-separated plan steps")
+    p_pc.add_argument("--hook", default="", help="Open-loop summary text (outreach bookkeeping)")
     p_ps = psub.add_parser("step")
     p_ps.add_argument("--ignore-presence", action="store_true")
     p_plan.set_defaults(func=cmd_planner)
