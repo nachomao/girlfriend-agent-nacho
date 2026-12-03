@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+export GIRLFRIEND_AGENT_DATA="${GIRLFRIEND_AGENT_DATA:-$HOME/.girlfriend-agent}"
+export GIRLFRIEND_LIGHTWEIGHT_MEMORY="${GIRLFRIEND_LIGHTWEIGHT_MEMORY:-true}"
+exec "$HOME/girlfriend-agent/.venv/bin/python" "$HOME/girlfriend-agent/grokbot/gf_soul_cli.py" "$@"
