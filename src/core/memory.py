@@ -6,6 +6,7 @@ import re
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterable
 from datetime import datetime
 
 try:
@@ -14,6 +15,7 @@ except ImportError:
     chromadb = None  # type: ignore
 
 from src.core.config import Config
+from src.core.memory_relevance import MemoryQuery, memory_text_key
 from src.core.models import RelationshipState, SessionMemory
 
 
@@ -426,24 +428,67 @@ class MemoryEngine:
             "summary": f"近期情绪趋势：{trend}（正面{pos_count}次，负面{neg_count}次）",
         }
 
+    def _select_injection_memory(
+        self, query: str, level: int, max_memories: int, max_chars: int, graph_context: str,
+        excluded_texts: Iterable[str], exclude_correction_mirrors: bool,
+    ) -> tuple[list[str], str]:
+        # Read documents only. Chroma query() may initialize an embedding model.
+        records = self.collection.get()
+        relevance = MemoryQuery(query)
+        seen = {memory_text_key(text) for text in excluded_texts}
+        min_weight = {1: 0.3, 2: 0.1, 3: 0.0}.get(level, 0.3)
+        candidates: list[tuple[int, float, str | None, str]] = []
+        for chunk_id, document, metadata in zip(records["ids"], records["documents"], records["metadatas"]):
+            if not document or len(document) + 3 > max_chars or memory_text_key(document) in seen:
+                continue
+            metadata = metadata or {}
+            if exclude_correction_mirrors and (
+                metadata.get("user_source") == "user_correction" and metadata.get("user_fact_id")
+            ):
+                # The Soul store owns validity and supersession of these facts.
+                continue
+            try:
+                weight = float(metadata.get("weight", "1.0"))
+            except (TypeError, ValueError):
+                continue
+            if weight >= min_weight:
+                candidates.append((relevance.score(document), weight, chunk_id, document))
+
+        if graph_context:
+            # A graph hit outranks fallback fragments, after direct lexical hits.
+            candidates.append((1, 0.0, None, graph_context))
+        candidates.sort(key=lambda row: (-row[0], -row[1]))
+
+        selected: list[str] = []
+        graph_prompt = ""
+        for _, _, chunk_id, document in candidates:
+            if chunk_id is not None and len(selected) >= max_memories:
+                continue
+            key = memory_text_key(document)
+            size = len(document) + 3
+            if not key or key in seen or size > max_chars:
+                continue
+            seen.add(key)
+            max_chars -= size
+            if chunk_id is None:
+                graph_prompt = document
+            else:
+                selected.append(document)
+                self.update_memory_access(chunk_id)
+                self.reinforce_memory(chunk_id, strength=Config.REINFORCE_STRENGTH_HIT)
+        return selected, graph_prompt
+
     def get_injection_context(
         self, query: str, level: int, state: RelationshipState,
         graph_engine=None,
+        *,
+        excluded_texts: Iterable[str] = (),
+        exclude_correction_mirrors: bool = False,
     ) -> dict:
         """渐进式记忆注入 - Level 1/2/3 完整实现"""
         level_config = Config.INJECTION_LEVELS.get(level, Config.INJECTION_LEVELS[1])
-        max_memories = level_config["max_memories"]
-
-        # --- 基础记忆检索 (所有级别) ---
-        fragments = self.search_memories(query, n=max_memories, level=level)
-        for frag in fragments:
-            self.update_memory_access(frag["id"])
-            self.reinforce_memory(frag["id"], strength=Config.REINFORCE_STRENGTH_HIT)
-
-        result = {
-            "memory_fragments": [f["content"] for f in fragments],
-            "recent_sessions": [],
-        }
+        result = {"recent_sessions": []}
+        graph_context = ""
 
         # --- Level 1: 3条记忆 + persona摘要 (~600字) ---
         if level >= 1:
@@ -474,15 +519,13 @@ class MemoryEngine:
                 result["emotion_trend"] = {"trend": "neutral", "recent_emotions": [], "summary": ""}
 
             # 图谱关联（如果 graph_engine 可用）
-            if graph_engine is not None:
+            if graph_engine is not None and query.strip():
                 try:
-                    graph_result = graph_engine.search_graph(
-                        query, max_depth=1, max_nodes=5
-                    )
-                    result["graph_context"] = graph_result.context_summary
+                    graph_result = graph_engine.search_graph(query, max_depth=1, max_nodes=5)
+                    if graph_result.nodes:
+                        graph_context = graph_result.context_summary
                 except Exception as e:
                     logging.warning("Graph search failed: %s", e)
-                    result["graph_context"] = ""
 
         # --- Level 3: + 15条记忆 + 完整进化状态 + 图谱遍历 + 原始对话 (~5000字) ---
         if level >= 3:
@@ -493,7 +536,7 @@ class MemoryEngine:
             }
 
             # 完整图谱遍历
-            if graph_engine is not None:
+            if graph_engine is not None and query.strip():
                 try:
                     graph_result = graph_engine.search_graph(
                         query, max_depth=3, max_nodes=15
@@ -533,6 +576,13 @@ class MemoryEngine:
                 logging.warning("Failed to load raw sessions: %s", e)
                 result["raw_sessions"] = []
 
+        fragments, graph_prompt = self._select_injection_memory(
+            query, level, level_config["max_memories"], level_config["approx_chars"], graph_context,
+            excluded_texts, exclude_correction_mirrors,
+        )
+        result["memory_fragments"] = fragments
+        if graph_engine is not None and level >= 2:
+            result["graph_context"] = graph_prompt
         return result
 
     def estimate_char_count(self, context: dict) -> int:

@@ -34,7 +34,7 @@ from src.core.graph_memory import GraphMemoryEngine
 from src.core.memory import MemoryEngine
 from src.core.models import ChatRequest, SessionMemory
 from src.core.persona import PersonaEngine
-from src.core.soul import SoulEngine
+from src.core.soul import SoulEngine, SoulStore
 from src.core.state_manager import StateManager
 
 
@@ -494,6 +494,26 @@ def cmd_sleep(args: argparse.Namespace) -> None:
     _print_output(res, True)
 
 
+def cmd_episode_archive(args: argparse.Namespace) -> None:
+    db_path = Config(data_dir=args.data_dir).soul_db_path
+    if not Path(db_path).is_file():
+        raise SystemExit(f"Soul database not found: {db_path}")
+    store = SoulStore(db_path)
+    if args.subcmd == "restore":
+        status = store.restore_episodic_record(args.record_id)
+        _print_output({"id": args.record_id, "status": status}, True)
+        if status == "not_found":
+            raise SystemExit(1)
+    else:
+        try:
+            records = store.list_archived_episodic_records(
+                record_id=args.record_id, limit=args.limit, offset=args.offset,
+            )
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
+        _print_output({"items": records}, True)
+
+
 def cmd_evolve(args: argparse.Namespace) -> None:
     rt = _build_runtime(args.data_dir)
     sessions = rt["memory_engine"].load_recent_sessions(count=7)
@@ -658,6 +678,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_slp.add_argument("--min-age-hours", type=float, default=24.0)
     p_slp.set_defaults(func=cmd_sleep)
 
+    # Local episode archive maintenance
+    p_archive = sub.add_parser("episode-archive", help="Inspect or restore archived episodes (requires --data-dir)")
+    archive = p_archive.add_subparsers(dest="subcmd", required=True)
+    p_arch_list = archive.add_parser("list", help="List archived episodes in the selected data directory")
+    p_arch_list.add_argument("--id", dest="record_id")
+    p_arch_list.add_argument("--limit", type=int, default=50)
+    p_arch_list.add_argument("--offset", type=int, default=0)
+    p_arch_restore = archive.add_parser("restore", help="Restore one archived episode by ID")
+    p_arch_restore.add_argument("record_id")
+    p_archive.set_defaults(func=cmd_episode_archive)
+
     # evolve
     p_evo = sub.add_parser("evolve", help="Run girlfriend-agent 7-chat personality evolution cycle")
     p_evo.set_defaults(func=cmd_evolve)
@@ -717,6 +748,8 @@ def main() -> None:
         sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     args = parser.parse_args()
+    if args.command == "episode-archive" and not args.data_dir:
+        parser.error("episode-archive requires an explicit --data-dir")
     args.func(args)
 
 

@@ -45,6 +45,18 @@ from src.core.soul.types import (
     utc_now_iso,
 )
 
+EPISODIC_RESTORE_GRACE_HOURS = 24
+_EPISODIC_COLUMNS = (
+    "id, agent_id, namespace, summary, kind, successes_json, failures_json, "
+    "open_loops_json, importance, created_at"
+)
+_EPISODE_SUMMARY_QUERY = (
+    "SELECT fact.id FROM memory_links AS link JOIN semantic_facts AS fact ON fact.id = link.source_id "
+    "WHERE link.target_id = episode.id AND link.link_type = 'derived_from' "
+    "AND fact.agent_id = episode.agent_id AND fact.namespace = episode.namespace "
+    "AND fact.source_kind = 'sleep_compaction'"
+)
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS soul_state_snapshots (
     id TEXT PRIMARY KEY,
@@ -125,6 +137,7 @@ CREATE TABLE IF NOT EXISTS memory_links (
     created_at TEXT NOT NULL,
     PRIMARY KEY (source_id, target_id, link_type)
 );
+CREATE INDEX IF NOT EXISTS idx_memory_links_target ON memory_links(target_id, link_type);
 
 CREATE TABLE IF NOT EXISTS episodic_records (
     id TEXT PRIMARY KEY,
@@ -136,9 +149,26 @@ CREATE TABLE IF NOT EXISTS episodic_records (
     failures_json TEXT NOT NULL DEFAULT '[]',
     open_loops_json TEXT NOT NULL DEFAULT '[]',
     importance REAL NOT NULL DEFAULT 0.6,
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    archive_protected_until TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_episodic_created ON episodic_records(agent_id, namespace, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS episodic_archive (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    namespace TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    successes_json TEXT NOT NULL,
+    failures_json TEXT NOT NULL,
+    open_loops_json TEXT NOT NULL,
+    importance REAL NOT NULL,
+    created_at TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (reason IN ('sleep_compaction', 'capacity')),
+    archived_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_episodic_archive_scope ON episodic_archive(agent_id, namespace, archived_at DESC, id);
 
 CREATE TABLE IF NOT EXISTS pending_discoveries (
     id TEXT PRIMARY KEY,
@@ -304,6 +334,14 @@ class SoulStore:
     def _init_schema(self) -> None:
         with self._conn() as conn:
             conn.executescript(_SCHEMA_SQL)
+            if not self._has_episode_restore_column(conn):
+                conn.execute("BEGIN IMMEDIATE")
+                if not self._has_episode_restore_column(conn):
+                    conn.execute("ALTER TABLE episodic_records ADD COLUMN archive_protected_until TEXT")
+
+    @staticmethod
+    def _has_episode_restore_column(conn: sqlite3.Connection) -> bool:
+        return any(row["name"] == "archive_protected_until" for row in conn.execute("PRAGMA table_info(episodic_records)"))
 
     # ------------------------------------------------------------------
     # Runtime State Snapshot (SelfModel, Affect, Presence, Progress)
@@ -668,18 +706,24 @@ class SoulStore:
                     "AND LOWER(key_name) = LOWER(?) AND valid_until IS NULL",
                     (now, self.agent_id, self.namespace, fact.subject, fact.key_name),
                 )
-            conn.execute(
-                "INSERT OR REPLACE INTO semantic_facts "
-                "(id, agent_id, namespace, subject, key_name, value_text, confidence, source_count, "
-                "objectivity, source_kind, source_ref, valid_from, valid_until, consolidated_into, last_seen_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
-                (
-                    fact.id, self.agent_id, self.namespace, fact.subject, fact.key_name, fact.value_text,
-                    fact.confidence, fact.source_count, fact.objectivity, fact.source_kind, fact.source_ref,
-                    fact.valid_from, fact.last_seen_at,
-                ),
-            )
+            self._insert_semantic_fact(conn, fact, replace=True)
         return fact
+
+    def _insert_semantic_fact(self, conn: sqlite3.Connection, fact: SemanticFact, *, replace: bool = False) -> None:
+        insert = "INSERT OR REPLACE" if replace else "INSERT"
+        written = conn.execute(
+            f"{insert} INTO semantic_facts "
+            "(id, agent_id, namespace, subject, key_name, value_text, confidence, source_count, "
+            "objectivity, source_kind, source_ref, valid_from, valid_until, consolidated_into, last_seen_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)",
+            (
+                fact.id, self.agent_id, self.namespace, fact.subject, fact.key_name, fact.value_text,
+                fact.confidence, fact.source_count, fact.objectivity, fact.source_kind, fact.source_ref,
+                fact.valid_from, fact.last_seen_at,
+            ),
+        ).rowcount
+        if not replace and written != 1:
+            raise sqlite3.IntegrityError("semantic summary was not inserted")
 
     def list_semantic_facts(
         self,
@@ -688,12 +732,16 @@ class SoulStore:
         exclude_beliefs: bool = False,
         subject: str | None = None,
         limit: int = 50,
+        include_consolidated_corrections: bool = False,
     ) -> list[SemanticFact]:
         clauses = ["agent_id = ?", "namespace = ?"]
         params: list[Any] = [self.agent_id, self.namespace]
         if active_only:
             clauses.append("(valid_until IS NULL OR valid_until = '')")
-            clauses.append("(consolidated_into IS NULL OR consolidated_into = '')")
+            unconsolidated = "consolidated_into IS NULL OR consolidated_into = ''"
+            if include_consolidated_corrections:
+                unconsolidated += " OR (source_kind = 'user_correction' AND objectivity = 'fact')"
+            clauses.append(f"({unconsolidated})")
         if exclude_beliefs:
             clauses.append("objectivity != 'belief'")
         if subject:
@@ -732,18 +780,48 @@ class SoulStore:
         return int(row["c"]) if row else 0
 
     def mark_semantic_consolidated(self, fact_ids: list[str], merged_id: str) -> int:
-        now = utc_now_iso()
-        links = 0
         with self._conn() as conn:
-            for fid in fact_ids:
-                conn.execute("UPDATE semantic_facts SET consolidated_into = ? WHERE id = ?", (merged_id, fid))
-                conn.execute(
-                    "INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, strength, created_at) "
-                    "VALUES (?, ?, 'derived_from', 0.9, ?)",
-                    (merged_id, fid, now),
-                )
-                links += 1
-        return links
+            self._set_semantic_parent(conn, fact_ids, merged_id)
+            self._link_memory_sources(conn, merged_id, fact_ids, utc_now_iso())
+        return len(fact_ids)
+
+    def _set_semantic_parent(self, conn: sqlite3.Connection, fact_ids: list[str], merged_id: str) -> int:
+        return conn.executemany(
+            "UPDATE semantic_facts SET consolidated_into = ? WHERE agent_id = ? AND namespace = ? AND id = ?",
+            [(merged_id, self.agent_id, self.namespace, fid) for fid in fact_ids],
+        ).rowcount
+
+    @staticmethod
+    def _link_memory_sources(
+        conn: sqlite3.Connection, summary_id: str, source_ids: list[str], now: str,
+    ) -> int:
+        return conn.executemany(
+            "INSERT OR IGNORE INTO memory_links (source_id, target_id, link_type, strength, created_at) "
+            "VALUES (?, ?, 'derived_from', 0.9, ?)",
+            [(summary_id, source_id, now) for source_id in source_ids],
+        ).rowcount
+
+    def consolidate_semantic_facts(self, fact_ids: list[str], summary: SemanticFact) -> int:
+        """Commit a recursive summary only while every source fact is still active."""
+        if not fact_ids:
+            return 0
+        placeholders = ",".join("?" for _ in fact_ids)
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT COUNT(*) FROM semantic_facts WHERE agent_id = ? AND namespace = ? "
+                "AND (valid_until IS NULL OR valid_until = '') AND (consolidated_into IS NULL OR consolidated_into = '') "
+                f"AND id IN ({placeholders})",
+                (self.agent_id, self.namespace, *fact_ids),
+            ).fetchone()
+            if row[0] != len(fact_ids):
+                return 0
+            self._insert_semantic_fact(conn, summary)
+            updated = self._set_semantic_parent(conn, fact_ids, summary.id)
+            links = self._link_memory_sources(conn, summary.id, fact_ids, summary.valid_from)
+            if updated != len(fact_ids) or links != updated:
+                raise sqlite3.IntegrityError("incomplete semantic consolidation")
+            return links
 
     # ------------------------------------------------------------------
     # Procedural Rules (Behavioral If-Then Rules)
@@ -842,18 +920,23 @@ class SoulStore:
         eid = record_id or f"ep:{uuid.uuid4().hex[:12]}"
         now = created_at or utc_now_iso()
         with self._conn() as conn:
-            conn.execute(
-                "INSERT OR REPLACE INTO episodic_records "
-                "(id, agent_id, namespace, summary, kind, successes_json, failures_json, open_loops_json, importance, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            written = conn.execute(
+                f"INSERT INTO episodic_records ({_EPISODIC_COLUMNS}) "
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM episodic_archive WHERE id = ?) "
+                "ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, kind = excluded.kind, "
+                "successes_json = excluded.successes_json, failures_json = excluded.failures_json, "
+                "open_loops_json = excluded.open_loops_json, importance = excluded.importance, created_at = excluded.created_at "
+                "WHERE episodic_records.agent_id = excluded.agent_id AND episodic_records.namespace = excluded.namespace",
                 (
                     eid, self.agent_id, self.namespace, summary[:600], kind,
                     json.dumps(successes or [], ensure_ascii=False),
                     json.dumps(failures or [], ensure_ascii=False),
                     json.dumps(open_loops or [], ensure_ascii=False),
-                    importance, now,
+                    importance, now, eid,
                 ),
-            )
+            ).rowcount
+            if written != 1:
+                raise ValueError("episode ID is reserved by an archive or a different scope")
         return eid
 
     def list_episodic_records(
@@ -881,21 +964,118 @@ class SoulStore:
         sql = f"SELECT * FROM episodic_records WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT ?"
         with self._conn() as conn:
             rows = conn.execute(sql, params).fetchall()
+        return [self._episode_from_row(row) for row in rows]
+
+    @staticmethod
+    def _episode_from_row(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "summary": row["summary"],
+            "kind": row["kind"],
+            "successes": _safe_json_loads(row["successes_json"], []),
+            "failures": _safe_json_loads(row["failures_json"], []),
+            "open_loops": _safe_json_loads(row["open_loops_json"], []),
+            "importance": float(row["importance"]),
+            "created_at": row["created_at"],
+        }
+
+    def _compaction_candidates(
+        self, conn: sqlite3.Connection, now: str, extra_filter: str, params: tuple[Any, ...],
+    ) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT episode.* FROM episodic_records AS episode WHERE agent_id = ? AND namespace = ? "
+            "AND (archive_protected_until IS NULL OR archive_protected_until <= ?) "
+            f"AND NOT EXISTS ({_EPISODE_SUMMARY_QUERY}) AND {extra_filter}",
+            (self.agent_id, self.namespace, now, *params),
+        ).fetchall()
+        return [self._episode_from_row(row) for row in rows]
+
+    def list_episodic_compaction_candidates(self, *, older_than_iso: str, limit: int = 200) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            return self._compaction_candidates(
+                conn, utc_now_iso(), "created_at <= ? ORDER BY created_at DESC LIMIT ?", (older_than_iso, limit),
+            )
+
+    def archive_compacted_episodes(self, episodes: list[dict[str, Any]], summary: SemanticFact) -> int:
+        """Commit one sleep group if its source records still match the selection."""
+        episode_ids = [episode["id"] for episode in episodes]
+        if not episode_ids:
+            return 0
+        placeholders = ",".join("?" for _ in episode_ids)
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = utc_now_iso()
+            current = self._compaction_candidates(conn, now, f"id IN ({placeholders})", tuple(episode_ids))
+            if {episode["id"]: episode for episode in current} != {episode["id"]: episode for episode in episodes}:
+                return 0
+            self._insert_semantic_fact(conn, summary)
+            if self._link_memory_sources(conn, summary.id, episode_ids, now) != len(episode_ids):
+                raise sqlite3.IntegrityError("incomplete episode summary links")
+            return self._move_episodes_to_archive(conn, episode_ids, "sleep_compaction", now)
+
+    def _move_episodes_to_archive(
+        self, conn: sqlite3.Connection, episode_ids: list[str], reason: str, now: str,
+    ) -> int:
+        keys = [(self.agent_id, self.namespace, episode_id) for episode_id in episode_ids]
+        copied = conn.executemany(
+            f"INSERT INTO episodic_archive ({_EPISODIC_COLUMNS}, reason, archived_at) "
+            f"SELECT {_EPISODIC_COLUMNS}, ?, ? FROM episodic_records WHERE agent_id = ? AND namespace = ? AND id = ?",
+            [(reason, now, *key) for key in keys],
+        ).rowcount
+        removed = conn.executemany(
+            "DELETE FROM episodic_records WHERE agent_id = ? AND namespace = ? AND id = ?", keys,
+        ).rowcount
+        if copied != len(keys) or removed != copied:
+            raise sqlite3.IntegrityError("incomplete episode archive move")
+        return removed
+
+    def list_archived_episodic_records(
+        self, *, record_id: str | None = None, limit: int = 50, offset: int = 0,
+    ) -> list[dict[str, Any]]:
+        """Inspect archived records from this store's agent and namespace."""
+        if not 1 <= limit <= 200 or offset < 0:
+            raise ValueError("archive query requires a limit from 1 to 200 and a nonnegative offset")
+        match_id = "AND id = ?" if record_id is not None else ""
+        ids = (record_id,) if record_id is not None else ()
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT episode.*, ({_EPISODE_SUMMARY_QUERY}) AS summary_id FROM episodic_archive AS episode "
+                f"WHERE agent_id = ? AND namespace = ? {match_id} ORDER BY archived_at DESC, id LIMIT ? OFFSET ?",
+                (self.agent_id, self.namespace, *ids, limit, offset),
+            ).fetchall()
         return [
-            {
-                "id": r["id"],
-                "summary": r["summary"],
-                "kind": r["kind"],
-                "successes": _safe_json_loads(r["successes_json"], []),
-                "failures": _safe_json_loads(r["failures_json"], []),
-                "open_loops": _safe_json_loads(r["open_loops_json"], []),
-                "importance": float(r["importance"]),
-                "created_at": r["created_at"],
-            }
-            for r in rows
+            {**self._episode_from_row(row), "reason": row["reason"], "archived_at": row["archived_at"],
+             "summary_id": row["summary_id"]}
+            for row in rows
         ]
 
-    def list_open_loops(self, limit: int = 10) -> list[str]:
+    def restore_episodic_record(self, record_id: str) -> str:
+        """Restore the original ID and payload, with time to use it before automatic archiving."""
+        key = (self.agent_id, self.namespace, record_id)
+        with self._conn() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute(
+                "SELECT 1 FROM episodic_archive WHERE agent_id = ? AND namespace = ? AND id = ?", key,
+            ).fetchone():
+                active = conn.execute(
+                    "SELECT 1 FROM episodic_records WHERE agent_id = ? AND namespace = ? AND id = ?", key,
+                ).fetchone()
+                return "already_active" if active else "not_found"
+
+            until = (datetime.now(timezone.utc) + timedelta(hours=EPISODIC_RESTORE_GRACE_HOURS)).isoformat()
+            restored = conn.execute(
+                f"INSERT INTO episodic_records ({_EPISODIC_COLUMNS}, archive_protected_until) "
+                f"SELECT {_EPISODIC_COLUMNS}, ? FROM episodic_archive WHERE agent_id = ? AND namespace = ? AND id = ?",
+                (until, *key),
+            ).rowcount
+            removed = conn.execute(
+                "DELETE FROM episodic_archive WHERE agent_id = ? AND namespace = ? AND id = ?", key,
+            ).rowcount
+            if restored != 1 or removed != 1:
+                raise sqlite3.IntegrityError("incomplete episode restore")
+            return "restored"
+
+    def list_open_loops(self, limit: int | None = 10, *, deduplicate_by_full_text: bool = False) -> list[str]:
         rows = self.list_episodic_records(limit=30)
         resolved = set(self.get_runtime_state().planner_progress.resolved_loop_keys)
         loops: list[str] = []
@@ -904,19 +1084,60 @@ class SoulStore:
             for item in r["open_loops"]:
                 s = str(item).strip()
                 key = s.lower()[:80]
-                if s and key not in seen and key not in resolved:
-                    seen.add(key)
+                seen_key = s if deduplicate_by_full_text else key
+                if s and seen_key not in seen and key not in resolved:
+                    seen.add(seen_key)
                     loops.append(s)
-                    if len(loops) >= limit:
+                    if limit is not None and len(loops) >= limit:
                         return loops
         return loops
 
     def delete_episodic_records(self, record_ids: list[str]) -> int:
+        """Permanently remove active or archived episodes and their derived summaries."""
         if not record_ids:
             return 0
+        deleted = 0
         with self._conn() as conn:
-            cur = conn.executemany("DELETE FROM episodic_records WHERE id = ?", [(rid,) for rid in record_ids])
-            return cur.rowcount
+            conn.execute("BEGIN IMMEDIATE")
+            for record_id in record_ids:
+                key = (self.agent_id, self.namespace, record_id)
+                active = conn.execute(
+                    "DELETE FROM episodic_records WHERE agent_id = ? AND namespace = ? AND id = ?", key,
+                ).rowcount
+                archived = conn.execute(
+                    "DELETE FROM episodic_archive WHERE agent_id = ? AND namespace = ? AND id = ?", key,
+                ).rowcount
+                if active or archived:
+                    self._delete_episode_summaries(conn, record_id)
+                    deleted += 1
+        return deleted
+
+    def _delete_episode_summaries(self, conn: sqlite3.Connection, record_id: str) -> None:
+        scope = (self.agent_id, self.namespace)
+        summaries = conn.execute(
+            "WITH RECURSIVE affected(id) AS ("
+            "SELECT fact.id FROM memory_links AS link JOIN semantic_facts AS fact ON fact.id = link.source_id "
+            "WHERE link.target_id = ? AND link.link_type = 'derived_from' "
+            "AND fact.agent_id = ? AND fact.namespace = ? AND fact.source_kind = 'sleep_compaction' "
+            "UNION "
+            "SELECT fact.id FROM affected JOIN memory_links AS link ON link.target_id = affected.id "
+            "JOIN semantic_facts AS fact ON fact.id = link.source_id WHERE link.link_type = 'derived_from' "
+            "AND fact.agent_id = ? AND fact.namespace = ? AND fact.source_kind = 'semantic_consolidation'"
+            ") SELECT id FROM affected",
+            (record_id, *scope, *scope),
+        ).fetchall()
+        for summary in summaries:
+            summary_id = summary["id"]
+            conn.execute(
+                "DELETE FROM semantic_facts WHERE agent_id = ? AND namespace = ? AND id = ?", (*scope, summary_id),
+            )
+            conn.execute(
+                "DELETE FROM memory_links WHERE source_id = ? OR target_id = ?", (summary_id, summary_id),
+            )
+            conn.execute(
+                "UPDATE semantic_facts SET consolidated_into = NULL "
+                "WHERE agent_id = ? AND namespace = ? AND consolidated_into = ?", (*scope, summary_id),
+            )
 
     # ------------------------------------------------------------------
     # Pending Discoveries (Proactive Sharing on Next Chat)
@@ -1318,21 +1539,31 @@ class SoulStore:
     def prune_oversized_tables(self, keep_events: int = 500, keep_episodes: int = 400, keep_work_items: int = 100) -> dict[str, int]:
         pruned: dict[str, int] = {}
         with self._conn() as conn:
-            for table, ts_col, keep in [
-                ("soul_events", "occurred_at", keep_events),
-                ("episodic_records", "created_at", keep_episodes),
-            ]:
-                row = conn.execute(
-                    f"SELECT {ts_col} FROM {table} WHERE agent_id = ? AND namespace = ? ORDER BY {ts_col} DESC LIMIT 1 OFFSET ?",
-                    (self.agent_id, self.namespace, keep),
-                ).fetchone()
-                if row:
-                    cur = conn.execute(
-                        f"DELETE FROM {table} WHERE agent_id = ? AND namespace = ? AND {ts_col} < ?",
-                        (self.agent_id, self.namespace, row[ts_col]),
-                    )
-                    if cur.rowcount > 0:
-                        pruned[table] = cur.rowcount
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT occurred_at FROM soul_events WHERE agent_id = ? AND namespace = ? "
+                "ORDER BY occurred_at DESC LIMIT 1 OFFSET ?",
+                (self.agent_id, self.namespace, keep_events),
+            ).fetchone()
+            if row:
+                cur = conn.execute(
+                    "DELETE FROM soul_events WHERE agent_id = ? AND namespace = ? AND occurred_at < ?",
+                    (self.agent_id, self.namespace, row["occurred_at"]),
+                )
+                if cur.rowcount > 0:
+                    pruned["soul_events"] = cur.rowcount
+
+            now = utc_now_iso()
+            episode_ids = [
+                row["id"] for row in conn.execute(
+                    "SELECT id FROM episodic_records WHERE agent_id = ? AND namespace = ? "
+                    "AND (archive_protected_until IS NULL OR archive_protected_until <= ?) "
+                    "ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?",
+                    (self.agent_id, self.namespace, now, max(0, keep_episodes)),
+                )
+            ]
+            if episode_ids:
+                pruned["episodic_records"] = self._move_episodes_to_archive(conn, episode_ids, "capacity", now)
 
             row = conn.execute(
                 "SELECT completed_at FROM work_items WHERE agent_id = ? AND namespace = ? "

@@ -111,7 +111,7 @@ class SleepEngine:
 
     def _compact_episodic_to_semantic(self, *, min_age_hours: float) -> dict[str, int]:
         cutoff = (datetime.now(timezone.utc) - timedelta(hours=min_age_hours)).isoformat()
-        stale = self.store.list_episodic_records(older_than_iso=cutoff, limit=200)
+        stale = self.store.list_episodic_compaction_candidates(older_than_iso=cutoff, limit=200)
         if not stale:
             return {"compacted": 0, "created": 0}
 
@@ -122,7 +122,7 @@ class SleepEngine:
         )
 
         created = 0
-        delete_ids: list[str] = []
+        compacted = 0
         for group_ids in groups:
             if len(group_ids) < MIN_EPISODIC_GROUP:
                 continue
@@ -131,26 +131,28 @@ class SleepEngine:
             combined_text = " ".join(m["summary"] for m in members)
             top_kw = extract_top_keywords(combined_text, limit=4)
             key = "-".join(top_kw) if top_kw else "compacted"
-            val = f"Consolidated {len(members)} episodes: {members[0]['summary'][:180]}"
-            src_ref = ",".join(m["id"] for m in members[:6])
+            topics = ", ".join(top_kw)
+            value_text = f"Consolidated {len(members)} episodes"
+            if topics:
+                value_text += f" about {topics}"
 
-            self.store.store_semantic_fact(
+            summary = SemanticFact(
+                id=f"sem:{uuid.uuid4().hex[:10]}",
                 subject="compacted_episodes",
-                key_name=key,
-                value_text=val,
-                confidence=min(1.0, avg_imp + 0.1),
+                key_name=key[:100],
+                value_text=value_text[:500],
+                confidence=max(0.0, min(1.0, avg_imp + 0.1)),
                 objectivity="belief",
                 source_kind="sleep_compaction",
-                source_ref=src_ref,
+                source_ref=",".join(group_ids[:6])[:200],
                 source_count=len(members),
             )
-            created += 1
-            delete_ids.extend(group_ids)
+            archived = self.store.archive_compacted_episodes(members, summary)
+            if archived:
+                compacted += archived
+                created += 1
 
-        if delete_ids:
-            self.store.delete_episodic_records(delete_ids)
-
-        return {"compacted": len(delete_ids), "created": created}
+        return {"compacted": compacted, "created": created}
 
     def _consolidate_semantic_facts(self) -> dict[str, int]:
         facts = self.store.list_semantic_facts(active_only=True, limit=200)
@@ -201,19 +203,21 @@ class SleepEngine:
             max_conf = max(m.confidence for m in group)
             total_sources = sum(m.source_count for m in group)
 
-            self.store.store_semantic_fact(
+            summary = SemanticFact(
+                id=merged_id,
                 subject=group[0].subject,
                 key_name=f"consolidated-{group[0].key_name[:40]}",
                 value_text=merged_text[:500],
-                confidence=min(1.0, max_conf + 0.1),
+                confidence=max(0.0, min(1.0, max_conf + 0.1)),
                 objectivity="belief",
                 source_kind="semantic_consolidation",
-                source_ref=",".join(m.id for m in group[:8]),
+                source_ref=",".join(m.id for m in group[:8])[:200],
                 source_count=total_sources,
-                fact_id=merged_id,
             )
-            links_created += self.store.mark_semantic_consolidated([m.id for m in group], merged_id)
-            consolidated += 1
+            linked = self.store.consolidate_semantic_facts([m.id for m in group], summary)
+            if linked:
+                links_created += linked
+                consolidated += 1
 
         return {"consolidated": consolidated, "links_created": links_created}
 

@@ -53,11 +53,14 @@ class SoulEngine:
             graph_engine=graph_engine,
         )
 
-    def get_context(self, *, max_chars: int = 3200, surface_discoveries: bool = False) -> dict[str, Any]:
+    def get_context(
+        self, *, max_chars: int = 3200, surface_discoveries: bool = False, query: str | None = None,
+    ) -> dict[str, Any]:
         return build_soul_context(
             self.store,
             max_chars=max_chars,
             surface_discoveries=surface_discoveries,
+            query=query,
         )
 
     def get_status(self) -> dict[str, Any]:

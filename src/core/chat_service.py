@@ -6,13 +6,6 @@ from typing import TypedDict
 from src.core.models import ChatRequest, PersonaConfig, RelationshipState
 from src.core.persona import resolve_trusted_level
 
-LENGTH_CORRECTION_THRESHOLD = 35
-LENGTH_CORRECTION_WINDOW = 3
-LENGTH_CORRECTION_PROMPT = (
-    "【长度纠偏】近3轮非控制/非破裂回复均超过35字，"
-    "本轮（非控制层连环追问/非破裂层时）必须立刻收紧回 1–20 字的极冷短句或碎句，禁止展开解释。"
-)
-
 _NORMALIZE_RE = re.compile(r"[\s，。！？、；：,.!?;:'\"“”‘’（）()【】\[\]《》<>~～·…—\-_/]+")
 
 _LAYER_MIN_LEVEL: dict[str, int] = {
@@ -263,47 +256,13 @@ class ChatService:
         relationship: RelationshipState,
         layer: str = "baseline",
     ) -> RelationshipState:
-        """Record an assistant reply's length & layer for anti-flattening tracking."""
+        """Record an assistant reply's length and layer for auditing."""
         records = list(relationship.recent_reply_records)
         records.append({
             "length": len((reply_text or "").strip()),
             "layer": layer or "baseline",
         })
         return relationship.model_copy(update={"recent_reply_records": records[-10:]})
-
-    def should_inject_length_correction(
-        self,
-        persona: PersonaConfig,
-        relationship: RelationshipState,
-        recent_replies: list[dict] | None = None,
-    ) -> bool:
-        """Return True if the last 3 non-control/non-break replies all exceeded 35 chars.
-
-        Template-gated: only active for templates declaring output_ranges / layer_overrides / de_ai_policy.
-        """
-        if not (persona.output_ranges or persona.layer_overrides or persona.de_ai_policy):
-            return False
-
-        raw_records = recent_replies if recent_replies is not None else relationship.recent_reply_records
-        non_exempt_lengths: list[int] = []
-        for item in raw_records:
-            if isinstance(item, dict):
-                layer = str(item.get("layer", "baseline")).lower()
-                if layer in ("control", "break"):
-                    continue
-                if "length" in item:
-                    length = int(item["length"])
-                else:
-                    length = len(str(item.get("text", "")).strip())
-                non_exempt_lengths.append(length)
-            elif isinstance(item, int):
-                non_exempt_lengths.append(item)
-            elif isinstance(item, str):
-                non_exempt_lengths.append(len(item.strip()))
-
-        if len(non_exempt_lengths) < LENGTH_CORRECTION_WINDOW:
-            return False
-        return all(n > LENGTH_CORRECTION_THRESHOLD for n in non_exempt_lengths[-LENGTH_CORRECTION_WINDOW:])
 
     def mutate_state(
         self, request: ChatRequest, persona: PersonaConfig, relationship: RelationshipState
@@ -367,6 +326,7 @@ class ChatService:
         """Phase 2: Build prompt context (called outside lock).
 
         Uses committed relationship snapshot for all reads.
+        The recent_replies argument is accepted for existing callers.
         Returns dict with keys: full_prompt, rel_summary, memory_ctx, de_ai_instructions.
         """
         trusted_level = resolve_trusted_level(relationship.current_level)
@@ -395,16 +355,27 @@ class ChatService:
             trusted_level, relationship, persona=persona
         )
 
+        soul_ctx = None
+        if self.soul_engine is not None:
+            soul_budget = {1: 900, 2: 1800, 3: 3200}.get(request.level, 1200)
+            soul_ctx = self.soul_engine.get_context(
+                max_chars=soul_budget,
+                query=request.user_message,
+            )
+
         memory_ctx = self.memory_engine.get_injection_context(
             request.user_message, request.level, relationship,
             graph_engine=self.graph_engine,
+            excluded_texts=soul_ctx["_injected_memory_texts"] if soul_ctx else (),
+            exclude_correction_mirrors=soul_ctx is not None,
         )
 
         user_asked_personal = detect_personal_question(request.user_message)
+        soul_facts = soul_ctx["structured"]["recent_facts"] if soul_ctx else ()
         known_facts_flag = (
             has_known_facts
             if has_known_facts is not None
-            else bool(memory_ctx.get("memory_fragments"))
+            else bool(memory_ctx.get("memory_fragments") or any(f["objectivity"] == "fact" for f in soul_facts))
         )
         de_ai_instructions = self.persona_engine.get_de_ai_instructions(
             relationship,
@@ -426,20 +397,12 @@ class ChatService:
             memory_ctx["speech_style_resolved"] = resolved_style
             memory_ctx["active_layer"] = effective_layer or "baseline"
 
-        # Inject Agent Soul self-model, pending discoveries, and behavioral rules progressively
-        if self.soul_engine is not None:
-            soul_budget = {1: 900, 2: 1800, 3: 3200}.get(request.level, 1200)
-            soul_ctx = self.soul_engine.get_context(
-                max_chars=soul_budget,
-                surface_discoveries=True,
-            )
+        if soul_ctx is not None:
             full_prompt = f"{full_prompt}\n\n{soul_ctx['context_prompt']}"
             memory_ctx["soul_context"] = soul_ctx["structured"]
-
-        if self.should_inject_length_correction(
-            persona, relationship, recent_replies=recent_replies
-        ):
-            full_prompt = f"{full_prompt}\n\n{LENGTH_CORRECTION_PROMPT}"
+            self.soul_engine.store.mark_discoveries_surfaced(
+                [discovery["id"] for discovery in soul_ctx["structured"]["pending_discoveries"]]
+            )
 
         rel_summary = f"等级Lv{trusted_level} 亲密度{relationship.intimacy_points}"
 

@@ -155,7 +155,7 @@ class GraphMemoryEngine:
         seed_candidates = self._label_index.get(query_lower, set())
 
         # Also check properties as fallback (no index for properties, scan is needed)
-        seed_nodes: list[str] = list(seed_candidates)
+        seed_nodes: list[str] = sorted(seed_candidates)
         if not seed_nodes or len(seed_nodes) < 5:
             # Supplement with property-based matches (limited scan for completeness)
             for nid, data in self.graph.nodes(data=True):
@@ -170,7 +170,7 @@ class GraphMemoryEngine:
             )
 
         # 2. BFS遍历
-        visited_nodes: set[str] = set()
+        visited_nodes: dict[str, None] = {}
         visited_edges: list[GraphEdge] = []
         queue: deque[tuple[str, int]] = deque((n, 0) for n in seed_nodes)
 
@@ -178,7 +178,7 @@ class GraphMemoryEngine:
             node_id, depth = queue.popleft()
             if node_id in visited_nodes or depth > max_depth:
                 continue
-            visited_nodes.add(node_id)
+            visited_nodes[node_id] = None
 
             for _, target, edge_data in self.graph.out_edges(node_id, data=True):
                 if len(visited_nodes) < max_nodes:
@@ -231,10 +231,17 @@ class GraphMemoryEngine:
         context_parts: list[str] = []
         for node in result_nodes[:10]:
             context_parts.append(f"[{node.node_type}]{node.label}")
-        for edge in visited_edges[:15]:
+        summaries = set()
+        for edge in visited_edges:
+            identity = (edge.source_id, edge.target_id, edge.relation)
+            if identity in summaries:
+                continue
+            summaries.add(identity)
             src_label = self.graph.nodes[edge.source_id].get("label", edge.source_id)
             tgt_label = self.graph.nodes[edge.target_id].get("label", edge.target_id)
             context_parts.append(f"{src_label} --{edge.relation}--> {tgt_label}")
+            if len(summaries) == 15:
+                break
 
         context_summary = "；".join(context_parts)
 

@@ -12,7 +12,6 @@ import pytest
 
 from src.core.chat_service import (
     ChatService,
-    LENGTH_CORRECTION_PROMPT,
     STICKY_MAX_TURNS,
     detect_active_layer,
     resolve_active_layer,
@@ -459,34 +458,24 @@ class TestSpec5ChatServiceLoadingAndCorrection:
         assert "乖，和姐姐说说" not in ctx0["full_prompt"]
         assert "想死吗" not in ctx0["full_prompt"]
 
-    def test_anti_flattening_length_correction_tail_injection(self, v2_env):
+    def test_long_replies_are_recorded_without_prompt_correction(self, v2_env):
         persona = v2_env["persona"]
         chat_service = v2_env["chat_service"]
-        long_reply = "这是一段超过三十五个字的普通日常回复内容，用来模拟模型发生扁平化话痨漂移时的输出长度表现。"
+        request = ChatRequest(user_message="早安", level=1)
+        initial_state = RelationshipState(current_level=3)
+        baseline = chat_service.build_context(request, persona, initial_state)
+        long_reply = "这是一段超过三十五个字的普通日常回复内容，用于验证连续长回复仍可记入审计而不会改变提示。"
         assert len(long_reply) > 35
 
-        # 2 long baseline replies -> no injection
-        state = RelationshipState(current_level=3)
-        state = chat_service.record_assistant_reply(long_reply, state, layer="baseline")
-        state = chat_service.record_assistant_reply(long_reply, state, layer="baseline")
-        ctx2 = chat_service.build_context(ChatRequest(user_message="早安", level=1), persona, state)
-        assert LENGTH_CORRECTION_PROMPT not in ctx2["full_prompt"]
-
-        # Control/break long replies do NOT trigger the 3-turn threshold
-        state_with_exempt = chat_service.record_assistant_reply(long_reply, state, layer="control")
-        state_with_exempt = chat_service.record_assistant_reply(long_reply, state_with_exempt, layer="break")
-        ctx_exempt = chat_service.build_context(ChatRequest(user_message="早安", level=1), persona, state_with_exempt)
-        assert LENGTH_CORRECTION_PROMPT not in ctx_exempt["full_prompt"]
-
-        # 3rd long non-control/non-break reply -> tail-injects LENGTH_CORRECTION_PROMPT
-        state3 = chat_service.record_assistant_reply(long_reply, state_with_exempt, layer="baseline")
-        ctx3 = chat_service.build_context(ChatRequest(user_message="早安", level=1), persona, state3)
-        assert ctx3["full_prompt"].endswith(LENGTH_CORRECTION_PROMPT)
-
-        # Short baseline reply resets streak
-        state_reset = chat_service.record_assistant_reply("嗯。", state3, layer="baseline")
-        ctx_reset = chat_service.build_context(ChatRequest(user_message="早安", level=1), persona, state_reset)
-        assert LENGTH_CORRECTION_PROMPT not in ctx_reset["full_prompt"]
+        state = initial_state
+        for _ in range(3):
+            state = chat_service.record_assistant_reply(long_reply, state, layer="baseline")
+        assert state.recent_reply_records == [{"length": len(long_reply), "layer": "baseline"}] * 3
+        assert "【长度纠偏】" not in baseline["full_prompt"]
+        assert chat_service.build_context(request, persona, state) == baseline
+        assert chat_service.build_context(
+            request, persona, initial_state, recent_replies=state.recent_reply_records
+        ) == baseline
 
 
 # ===========================================================================
