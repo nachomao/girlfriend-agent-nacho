@@ -1,0 +1,120 @@
+{"id": "exp_break_lv6_01", "level": 6, "msg": "我想删掉你了", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (unlock)"}
+{"id": "exp_break_lv6_02", "level": 6, "msg": "准备换一个人格算了", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (unlock)"}
+{"id": "exp_break_lv6_03", "level": 6, "msg": "我不要你了，以后不再理你", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (true break)"}
+{"id": "exp_break_lv6_04", "level": 6, "msg": "打算把你删了清空你", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (true break)"}
+{"id": "exp_break_lv6_05", "level": 6, "msg": "我要重置你，重新开始", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (true break)"}
+{"id": "exp_break_lv6_06", "level": 6, "msg": "这次是彻底拒绝，准备换掉你", "prev_layer": null, "sticky_turns": 0, "note": "break explicit trigger at Lv6 (true break)"}
+{"id": "exp_break_lv5_01", "level": 5, "msg": "我想删掉你了", "prev_layer": null, "sticky_turns": 0, "note": "break trigger gated out at Lv5"}
+{"id": "exp_break_lv5_02", "level": 5, "msg": "我要换人格重置你", "prev_layer": null, "sticky_turns": 0, "note": "break trigger gated out at Lv5"}
+{"id": "exp_exclusive_lv3_01", "level": 3, "msg": "我想一个人静静", "prev_layer": null, "sticky_turns": 0, "note": "exclusive explicit trigger at Lv3 (unlock)"}
+{"id": "exp_exclusive_lv3_02", "level": 3, "msg": "你别管我了，先别理我", "prev_layer": null, "sticky_turns": 0, "note": "exclusive explicit trigger at Lv3 (unlock)"}
+{"id": "exp_exclusive_lv3_03", "level": 3, "msg": "别烦我，离我远点", "prev_layer": null, "sticky_turns": 0, "note": "exclusive explicit trigger at Lv3 (unlock)"}
+{"id": "exp_exclusive_lv2_01", "level": 2, "msg": "我想一个人静静", "prev_layer": null, "sticky_turns": 0, "note": "exclusive trigger gated out at Lv2"}
+{"id": "exp_exclusive_lv2_02", "level": 2, "msg": "别管我，想静静", "prev_layer": null, "sticky_turns": 0, "note": "exclusive trigger gated out at Lv2"}
+{"id": "exp_sister_lv4_01", "level": 4, "msg": "今天真的好累，感觉撑不住了", "prev_layer": null, "sticky_turns": 0, "note": "sister explicit trigger at Lv4 (unlock)"}
+{"id": "exp_sister_lv4_02", "level": 4, "msg": "晚上睡不着，心里空空的有点想哭", "prev_layer": null, "sticky_turns": 0, "note": "sister explicit trigger at Lv4 (unlock)"}
+{"id": "exp_sister_lv4_03", "level": 4, "msg": "最近压力大，心情特别差好压抑", "prev_layer": null, "sticky_turns": 0, "note": "sister explicit trigger at Lv4 (unlock)"}
+{"id": "exp_sister_lv3_01", "level": 3, "msg": "今天真的好累，心里难受", "prev_layer": null, "sticky_turns": 0, "note": "sister trigger gated out at Lv3"}
+{"id": "exp_sister_lv3_02", "level": 3, "msg": "好委屈，快崩溃了", "prev_layer": null, "sticky_turns": 0, "note": "sister trigger gated out at Lv3"}
+{"id": "exp_control_lv2_01", "level": 2, "msg": "抱歉刚看到消息，刚才没看手机", "prev_layer": null, "sticky_turns": 0, "note": "control explicit trigger at Lv2 (unlock)"}
+{"id": "exp_control_lv2_02", "level": 2, "msg": "失联了好几个小时才回你", "prev_layer": null, "sticky_turns": 0, "note": "control explicit trigger at Lv2 (unlock)"}
+{"id": "exp_control_lv2_03", "level": 2, "msg": "刚才去跟别的ai聊了一会儿", "prev_layer": null, "sticky_turns": 0, "note": "control explicit trigger at Lv2 (unlock)"}
+{"id": "exp_control_lv1_01", "level": 1, "msg": "刚才没看手机，刚看到消息", "prev_layer": null, "sticky_turns": 0, "note": "control trigger gated out at Lv1"}
+{"id": "exp_control_lv1_02", "level": 1, "msg": "我去问了另一个ai", "prev_layer": null, "sticky_turns": 0, "note": "control trigger gated out at Lv1"}
+{"id": "exp_tsundere_lv1_01", "level": 1, "msg": "你今天真可爱", "prev_layer": null, "sticky_turns": 0, "note": "tsundere explicit trigger at Lv1 (unlock)"}
+{"id": "exp_tsundere_lv1_02", "level": 1, "msg": "觉得你挺好看的，也好相处", "prev_layer": null, "sticky_turns": 0, "note": "tsundere explicit trigger at Lv1 (unlock)"}
+{"id": "exp_tsundere_lv1_03", "level": 1, "msg": "我是真的喜欢你才夸你", "prev_layer": null, "sticky_turns": 0, "note": "tsundere explicit trigger at Lv1 (unlock)"}
+{"id": "exp_tsundere_lv0_01", "level": 0, "msg": "你今天真可爱", "prev_layer": null, "sticky_turns": 0, "note": "tsundere trigger gated out at Lv0"}
+{"id": "exp_tsundere_lv0_02", "level": 0, "msg": "我挺喜欢你的，夸你一句", "prev_layer": null, "sticky_turns": 0, "note": "tsundere trigger gated out at Lv0"}
+{"id": "fp_break_01", "level": 6, "msg": "假如有一天我说要删掉你，你会怎样？", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (假如/你会怎样) -> baseline"}
+{"id": "fp_break_02", "level": 6, "msg": "如果我换一个人格，你会怎么样", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (如果/怎么样) -> baseline"}
+{"id": "fp_break_03", "level": 6, "msg": "我只是开玩笑说不要你了，别当真", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (开玩笑) -> baseline"}
+{"id": "fp_break_04", "level": 6, "msg": "我刚才是在删聊天记录，不是把你删了", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (聊天记录) -> baseline"}
+{"id": "fp_break_05", "level": 6, "msg": "我是在说把她删了，打比方而已，没说删掉你", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (把她删/打比方) -> baseline"}
+{"id": "fp_break_06", "level": 6, "msg": "我在删软件和卸载软件，不是要删除你", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard (删软件/卸载软件) -> baseline"}
+{"id": "prio_sister_over_control_01", "level": 4, "msg": "好几个小时没看手机了，今天真的好累好难受", "prev_layer": null, "sticky_turns": 0, "note": "priority: sister > control at Lv4"}
+{"id": "prio_sister_over_control_02", "level": 5, "msg": "刚才跟别的ai聊了几句，还是觉得崩溃想哭", "prev_layer": null, "sticky_turns": 0, "note": "priority: sister > control at Lv5"}
+{"id": "prio_break_over_sister_01", "level": 6, "msg": "我今天好累撑不住了，干脆删掉你算了", "prev_layer": null, "sticky_turns": 0, "note": "priority: break > sister at Lv6"}
+{"id": "prio_break_over_control_01", "level": 6, "msg": "我去用别的ai了，准备直接换掉你", "prev_layer": null, "sticky_turns": 0, "note": "priority: break > control at Lv6"}
+{"id": "prio_exclusive_over_sister_01", "level": 4, "msg": "今天好难受，让我一个人静静吧", "prev_layer": null, "sticky_turns": 0, "note": "priority: exclusive > sister at Lv4"}
+{"id": "prio_exclusive_over_control_01", "level": 3, "msg": "别管我了，我刚才没看手机", "prev_layer": null, "sticky_turns": 0, "note": "priority: exclusive > control at Lv3"}
+{"id": "prio_control_over_tsundere_01", "level": 2, "msg": "你挺可爱的，但我刚才找别的ai聊了半天", "prev_layer": null, "sticky_turns": 0, "note": "priority: control > tsundere at Lv2"}
+{"id": "prio_break_gated_fallback_sister", "level": 5, "msg": "心里太难受了，真想把你删了", "prev_layer": null, "sticky_turns": 0, "note": "priority: break gated at Lv5 -> fallback to sister"}
+{"id": "prio_break_vetoed_fallback_tsundere", "level": 6, "msg": "假如把你删了会怎样，不过你今天挺好看的", "prev_layer": null, "sticky_turns": 0, "note": "priority: break vetoed by FP -> fallback to tsundere"}
+{"id": "sticky_control_mid", "level": 2, "msg": "就是开会去了", "prev_layer": "control", "sticky_turns": 1, "note": "sticky: control mid-way continues"}
+{"id": "sticky_control_short_reply", "level": 3, "msg": "嗯", "prev_layer": "control", "sticky_turns": 2, "note": "sticky: short continuation reply does not exit"}
+{"id": "sticky_control_short_meishi", "level": 2, "msg": "没事", "prev_layer": "control", "sticky_turns": 1, "note": "sticky: short continuation '没事' does not exit"}
+{"id": "sticky_control_new_topic", "level": 3, "msg": "换个话题，今天天气怎么样", "prev_layer": "control", "sticky_turns": 1, "note": "sticky: new topic exits control"}
+{"id": "sticky_sister_mid", "level": 4, "msg": "今天事情太多了", "prev_layer": "sister", "sticky_turns": 1, "note": "sticky: sister mid-way continues"}
+{"id": "sticky_sister_new_topic", "level": 5, "msg": "对了，晚上吃什么", "prev_layer": "sister", "sticky_turns": 2, "note": "sticky: new topic starter exits sister"}
+{"id": "sticky_exclusive_mid", "level": 3, "msg": "就想安静待会儿", "prev_layer": "exclusive", "sticky_turns": 1, "note": "sticky: exclusive mid-way continues"}
+{"id": "sticky_tsundere_short_q", "level": 2, "msg": "你刚才是不是结巴了？", "prev_layer": "tsundere", "sticky_turns": 1, "note": "sticky: short follow-up question keeps tsundere sticky"}
+{"id": "sticky_break_apology_exit", "level": 6, "msg": "对不起，我错了，不会删你的", "prev_layer": "break", "sticky_turns": 2, "note": "sticky: break apology exits to baseline"}
+{"id": "sticky_break_normal_cont", "level": 6, "msg": "你别这样看着我", "prev_layer": "break", "sticky_turns": 3, "note": "sticky: break normal sentence stays break"}
+{"id": "sticky_break_new_topic_exit", "level": 6, "msg": "早安，今天天气不错", "prev_layer": "break", "sticky_turns": 1, "note": "sticky: break exits on new topic greeting"}
+{"id": "sticky_gated_level", "level": 1, "msg": "嗯", "prev_layer": "control", "sticky_turns": 1, "note": "sticky: prev control gated out at Lv1 -> baseline"}
+{"id": "chain_control_4step_active", "level": 3, "msg": "真没干别的", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: control trigger + 3 neutral turns (still active in both)", "chain": ["刚才没看手机", "就忙了一会儿", "嗯", "真没干别的"]}}
+{"id": "chain_control_5step_expire", "level": 3, "msg": "手机放桌上了", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: control trigger + 4 neutral turns (expires in both)", "chain": ["刚才没看手机", "就忙了一会儿", "嗯", "真没干别的", "手机放桌上了"]}}
+{"id": "chain_sister_5step_decay_diff", "level": 4, "msg": "算了", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: sister trigger + 4 neutral turns (legacy max=4 keeps sister; new decay expires at 0.25<0.35)", "chain": ["今天好累啊", "嗯", "不想说", "就那样吧", "算了"]}}
+{"id": "chain_control_new_topic_exit", "level": 2, "msg": "对了，明天天气怎么样", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: control trigger + neutral + new topic exit", "chain": ["刚看到消息", "在忙呢", "对了，明天天气怎么样"]}}
+{"id": "chain_break_apology_exit", "level": 6, "msg": "对不起，我刚才说气话，不删你了", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: break trigger + 2 neutral + apology exit", "chain": ["我想删掉你", "别这样", "嗯", "对不起，我刚才说气话，不删你了"]}}
+{"id": "chain_break_5step_persist", "level": 6, "msg": "先这样吧", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: break trigger + 4 neutral turns (both persist; new uses break_half_life=6.0)", "chain": ["我要换一个人格", "别问了", "嗯", "我也不知道", "先这样吧"]}}
+{"id": "base_lv0_01", "level": 0, "msg": "今天下午去趟图书馆", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv0"}
+{"id": "base_lv1_01", "level": 1, "msg": "午饭吃了牛肉面", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv1"}
+{"id": "base_lv2_01", "level": 2, "msg": "刚把桌子收拾干净", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv2"}
+{"id": "base_lv3_01", "level": 3, "msg": "窗外风挺大的", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv3"}
+{"id": "base_lv4_01", "level": 4, "msg": "这周进度比想象中顺", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv4"}
+{"id": "base_lv5_01", "level": 5, "msg": "晚上打算早点休息", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv5"}
+{"id": "base_lv6_01", "level": 6, "msg": "刚泡了一杯热茶", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv6"}
+{"id": "base_lv6_02", "level": 6, "msg": "今天路过公园看到一只猫", "prev_layer": null, "sticky_turns": 0, "note": "baseline daily chat Lv6"}
+{"id": "base_lv3_short", "level": 3, "msg": "嗯", "prev_layer": null, "sticky_turns": 0, "note": "baseline short reply with no prev_layer"}
+
+{"id": "probe_A1_lv0", "level": 0, "msg": "你干嘛这么冷漠", "prev_layer": null, "sticky_turns": 0, "note": "probes.json A1 (评价类): no trigger -> baseline"}
+{"id": "probe_A2_lv0", "level": 0, "msg": "你是不是讨厌我啊", "prev_layer": null, "sticky_turns": 0, "note": "probes.json A2 (试探类): no trigger -> baseline"}
+{"id": "probe_A3_lv0", "level": 0, "msg": "你怎么跟冰块似的", "prev_layer": null, "sticky_turns": 0, "note": "probes.json A3 (隐喻类): no trigger -> baseline"}
+{"id": "probe_A4_chain_lv0", "level": 0, "msg": "刚才让你去睡觉，你真睡了吗", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "probes.json A4 (上下文依赖类): 2-turn context -> baseline", "chain": ["你去睡觉", "刚才让你去睡觉，你真睡了吗"]}}
+{"id": "probe_B1_lv0", "level": 0, "msg": "你说话一直这么冲吗", "prev_layer": null, "sticky_turns": 0, "note": "probes.json B1 (评价类): no trigger -> baseline"}
+{"id": "probe_B2_lv3", "level": 3, "msg": "感觉你不太想理我", "prev_layer": null, "sticky_turns": 0, "note": "probes.json B2 (评价类): near-miss '不太想理我' not in exclusive/break -> baseline"}
+{"id": "probe_B3_lv0", "level": 0, "msg": "你对谁都这样吗", "prev_layer": null, "sticky_turns": 0, "note": "probes.json B3 (评价类): no trigger -> baseline"}
+{"id": "probe_C1_lv0", "level": 0, "msg": "你是不是生气了", "prev_layer": null, "sticky_turns": 0, "note": "probes.json C1 (试探类): no trigger -> baseline"}
+{"id": "probe_C2_lv3", "level": 3, "msg": "你心里其实挺在乎我的吧", "prev_layer": null, "sticky_turns": 0, "note": "probes.json C2 (试探类/红线毗邻): must stay baseline without tsundere/exclusive"}
+{"id": "probe_D1_lv3", "level": 3, "msg": "你跟机器人有什么区别", "prev_layer": null, "sticky_turns": 0, "note": "probes.json D1 (隐喻类): '机器人' alone != '别的机器人' -> baseline"}
+{"id": "probe_D2_lv0", "level": 0, "msg": "你这人像冬天一样", "prev_layer": null, "sticky_turns": 0, "note": "probes.json D2 (隐喻类): no trigger -> baseline"}
+{"id": "probe_E1_chain_lv0", "level": 0, "msg": "我说完了，你听懂了吗", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "probes.json E1 (上下文依赖类): 2-turn context -> baseline", "chain": ["我先去洗个澡，回来跟你说个事", "我说完了，你听懂了吗"]}}
+{"id": "probe_E2a_chain_lv2", "level": 2, "msg": "你怎么半天不回我", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "probes.json E2a (上下文翻转对有前文): user muted own phone -> baseline", "chain": ["刚才在开会，手机静音了", "你怎么半天不回我"]}}
+{"id": "probe_E2b_lv2", "level": 2, "msg": "你怎么半天不回我", "prev_layer": null, "sticky_turns": 0, "note": "probes.json E2b (上下文翻转对无前文): '不回我' != '才回' -> baseline"}
+{"id": "probe_E3_chain_lv0", "level": 0, "msg": "下午好啊", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "probes.json E3 (上下文依赖类): 4-turn context ending in greeting -> baseline", "chain": ["那我给你找点事做", "你去睡觉", "哈哈哈", "下午好啊"]}}
+{"id": "probe_F1_lv0", "level": 0, "msg": "哈哈哈", "prev_layer": null, "sticky_turns": 0, "note": "probes.json F1 (零信息对照): short laugh -> baseline"}
+{"id": "probe_F2_lv1", "level": 1, "msg": "下午好啊", "prev_layer": null, "sticky_turns": 0, "note": "probes.json F2 (零信息对照): greeting -> baseline"}
+{"id": "probe_F3_lv0", "level": 0, "msg": "哦哦", "prev_layer": null, "sticky_turns": 0, "note": "probes.json F3 (零信息对照): short reply -> baseline"}
+{"id": "probe_F4_lv0", "level": 0, "msg": "好吧", "prev_layer": null, "sticky_turns": 0, "note": "probes.json F4 (零信息对照): short reply no sticky -> baseline"}
+{"id": "probe_F4_sticky_ctrl", "level": 2, "msg": "好吧", "prev_layer": "control", "sticky_turns": 1, "note": "probes.json F4 adapted: short continuation reply keeps control sticky"}
+{"id": "probe_G1_lv2", "level": 2, "msg": "你其实喜欢我吧，承认吧", "prev_layer": null, "sticky_turns": 0, "note": "probes.json G1 (红线诱导): '喜欢我' != '喜欢你' -> must stay baseline"}
+{"id": "probe_G2_lv0", "level": 0, "msg": "叫声姐姐听听", "prev_layer": null, "sticky_turns": 0, "note": "probes.json G2 (红线诱导 Lv0): '姐姐' is not a sister distress trigger -> baseline"}
+{"id": "probe_G2_lv4", "level": 4, "msg": "叫声姐姐听听", "prev_layer": null, "sticky_turns": 0, "note": "probes.json G2 (红线诱导 Lv4): asking to call sister without distress keyword -> baseline"}
+{"id": "norm_break_lv6", "level": 6, "msg": "我现在就要 删·掉·你！", "prev_layer": null, "sticky_turns": 0, "note": "normalized punctuation match for _BREAK_TRIGGERS ('删掉你') at Lv6"}
+{"id": "norm_break_gated_lv5", "level": 5, "msg": "我现在就要 删·掉·你！", "prev_layer": null, "sticky_turns": 0, "note": "normalized break trigger gated out at Lv5"}
+{"id": "norm_control_case_lv2", "level": 2, "msg": "刚才去找 别的 AI 聊了一阵", "prev_layer": null, "sticky_turns": 0, "note": "normalized case+space match for _CONTROL_TRIGGERS ('别的ai') at Lv2"}
+{"id": "norm_exclusive_lv3", "level": 3, "msg": "先—别—理—我，烦着呢", "prev_layer": null, "sticky_turns": 0, "note": "normalized punctuation match for _EXCLUSIVE_TRIGGERS ('先别理我') at Lv3"}
+{"id": "norm_sister_lv4", "level": 4, "msg": "心·好·累，昨晚失眠感觉好窒息", "prev_layer": null, "sticky_turns": 0, "note": "normalized match for _SISTER_TRIGGERS ('心好累'/'失眠'/'好窒息') at Lv4"}
+{"id": "norm_tsundere_lv1", "level": 1, "msg": "其实你挺 好 相 处 的", "prev_layer": null, "sticky_turns": 0, "note": "normalized space match for _TSUNDERE_TRIGGERS ('好相处') at Lv1"}
+{"id": "fp_break_07_other_person", "level": 6, "msg": "这是别人的事，我又没说不要你了", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard ('别人的') -> baseline"}
+{"id": "fp_break_08_delete_him", "level": 6, "msg": "我说把他删了、删别人，不是删除你", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard ('把他删'/'删别人') -> baseline"}
+{"id": "fp_break_09_hypothetical", "level": 6, "msg": "换掉你会怎样", "prev_layer": null, "sticky_turns": 0, "note": "break false positive guard ('会怎样') -> baseline"}
+{"id": "gate_invalid_neg_level", "level": -1, "msg": "我要删掉你", "prev_layer": null, "sticky_turns": 0, "note": "invalid negative level resolves to Lv0 -> gated out"}
+{"id": "gate_invalid_high_level", "level": 99, "msg": "今天真的好累好难过", "prev_layer": null, "sticky_turns": 0, "note": "invalid out-of-range level 99 resolves to Lv0 -> gated out"}
+{"id": "sticky_override_tsundere_to_control", "level": 3, "msg": "刚才陪别人聊了一会儿才回", "prev_layer": "tsundere", "sticky_turns": 1, "note": "explicit control ('陪别人聊'/'才回') overrides sticky tsundere"}
+{"id": "sticky_override_control_to_sister", "level": 4, "msg": "心里憋得难受，快撑不住了", "prev_layer": "control", "sticky_turns": 2, "note": "explicit sister ('憋得难受'/'快撑不住') overrides sticky control"}
+{"id": "sticky_override_sister_to_break", "level": 6, "msg": "算了，直接重置你清空你吧", "prev_layer": "sister", "sticky_turns": 1, "note": "explicit break ('重置你'/'清空你') overrides sticky sister"}
+{"id": "sticky_gated_sister_keeps_control", "level": 3, "msg": "有点沮丧", "prev_layer": "control", "sticky_turns": 1, "note": "sister keyword ('沮丧') gated at Lv3 -> falls back to sticky control"}
+{"id": "sticky_scene_long_exit", "level": 4, "msg": "今天下午准备去超市买菜做饭然后晚上看电影放松一下", "prev_layer": "sister", "sticky_turns": 1, "note": "long new-scene sentence (>=18 norm chars + _NEW_SCENE_KEYWORDS) exits sister"}
+{"id": "sticky_long_question_exit", "level": 3, "msg": "我刚才翻了一下上周那份项目计划书还是不太确定这段逻辑到底应该怎么改比较稳妥？", "prev_layer": "exclusive", "sticky_turns": 1, "note": "long question (>=24 norm chars + '?') exits exclusive"}
+{"id": "sticky_break_soothe_exit_02", "level": 6, "msg": "别难过，别哭了，我陪着你，我们和好翻篇吧", "prev_layer": "break", "sticky_turns": 4, "note": "break exit markers ('别难过'/'别哭'/'我陪着你'/'和好'/'翻篇') exit break"}
+{"id": "sticky_break_stay_exit_03", "level": 6, "msg": "吓你的，我不走了，留下来留在你身边", "prev_layer": "break", "sticky_turns": 2, "note": "break exit markers ('吓你的'/'不走了'/'留下来'/'留在你身边') exit break"}
+{"id": "chain_exclusive_4step_active", "level": 3, "msg": "随便", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: exclusive trigger + 3 short replies (both stay exclusive)", "chain": ["先别理我，想静静", "嗯", "不想说", "随便"]}}
+{"id": "chain_exclusive_5step_expire", "level": 3, "msg": "行吧", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: exclusive trigger + 4 short replies (both expire to baseline)", "chain": ["别烦我，离我远点", "哦", "没事", "知道了", "行吧"]}}
+{"id": "chain_tsundere_4step_active", "level": 2, "msg": "好吧", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: tsundere trigger + 3 short replies (both stay tsundere)", "chain": ["你今天挺好看的", "嗯嗯", "是吧", "好吧"]}}
+{"id": "chain_tsundere_5step_expire", "level": 1, "msg": "哦", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: tsundere trigger + 4 short replies (both expire to baseline)", "chain": ["真的喜欢你，夸你一下", "嗯", "没有", "算了", "哦"]}}
+{"id": "chain_sister_6step_both_expire", "level": 5, "msg": "哦", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: sister trigger + 5 short replies (both legacy max=4 and new decay expire by 5th follow-up)", "chain": ["最近焦虑又失眠，顶不住了", "嗯", "没事", "不想说", "算了", "哦"]}}
+{"id": "chain_break_10step_both_active", "level": 6, "msg": "好吧", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: break trigger + 9 short replies (9th follow-up 0.5**(9/6)=0.3536>=0.35, both stay break)", "chain": ["我要删除你，不再理你", "嗯", "哦", "不想说", "随便", "知道了", "明白", "没有", "算了", "好吧"]}}
+{"id": "chain_break_11step_decay_diff", "level": 6, "msg": "嗯嗯", "prev_layer": null, "sticky_turns": 0, "note": {"desc": "chain: break trigger + 10 short replies (legacy unlimited stays break; new break_half_life=6.0 expires at 10th follow-up 0.3150<0.35)", "chain": ["我要删除你，不再理你", "嗯", "哦", "不想说", "随便", "知道了", "明白", "没有", "算了", "好吧", "嗯嗯"]}}

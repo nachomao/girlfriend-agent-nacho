@@ -514,6 +514,48 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
             e["relationship"] = relationship
             e["state_manager"].save_relationship(e["relationship"])
             ctx = chat_service.build_context(req, e["persona"], relationship)
+            try:
+                from datetime import datetime, timezone
+                from pathlib import Path
+                from src.core.persona import resolve_trusted_level
+                from src.core.shadow_bridge import build_turn_audit_record, record_shadow_turn
+
+                _data_root = Path(config.data_dir) / "data"
+                _data_root.mkdir(parents=True, exist_ok=True)
+                _audit_path = _data_root / "turn_audit.jsonl"
+                _turn_now = datetime.now(timezone.utc)
+                _now_iso = _turn_now.isoformat()
+                if _audit_path.is_file():
+                    with _audit_path.open(encoding="utf-8") as _rf:
+                        _seq = sum(1 for _ in _rf) + 1
+                else:
+                    _seq = 1
+                _final_lv = resolve_trusted_level(relationship.current_level)
+                _active_layer = ctx["memory_ctx"].get("active_layer") or "baseline"
+                _shadow_fields = record_shadow_turn(
+                    _data_root,
+                    user_message=req.user_message,
+                    level=_final_lv,
+                    persona=e["persona"],
+                    relationship=relationship,
+                    seq=_seq,
+                    turn_now=_turn_now,
+                    now_iso=_now_iso,
+                    active_layer=_active_layer,
+                )
+                _audit_row = build_turn_audit_record(
+                    seq=_seq,
+                    now_iso=_now_iso,
+                    user_message=req.user_message,
+                    level=_final_lv,
+                    relationship=relationship,
+                    active_layer=_active_layer,
+                    shadow_fields=_shadow_fields,
+                )
+                with _audit_path.open("a", encoding="utf-8") as _af:
+                    _af.write(json.dumps(_audit_row, ensure_ascii=False) + "\n")
+            except Exception:
+                pass
             return _json_result({
                 "persona_prompt": ctx["full_prompt"],
                 "memory_fragments": ctx["memory_ctx"].get("memory_fragments", []),
@@ -820,7 +862,7 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
 async def main():
     async with stdio_server() as (read_stream, write_stream):
-        await server.run_async(
+        await server.run(
             read_stream,
             write_stream,
             server.create_initialization_options(),

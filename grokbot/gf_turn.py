@@ -502,6 +502,81 @@ def main() -> None:
                         "evo_shadow_gate_ok": None,
                     }
 
+            # Phase 2 LayerJudge shadow: pure compute + standalone shadow sticky
+            # cache only. Never touches formal relationship/soul state, never
+            # alters active_layer or execution card content. Any failure is swallowed.
+            phase2_shadow_fields = {
+                "phase2_shadow_layer": None,
+                "phase2_shadow_reason": None,
+                "phase2_shadow_agree": None,
+                "phase2_shadow_candidates": [],
+                "phase2_shadow_scores": {},
+            }
+            try:
+                from src.core.layer_judge import LayerJudge as _Phase2LayerJudge, StickyState as _Phase2StickyState
+
+                _p2_state_path = data_root / "phase2_layer_shadow.json"
+                _p2_sticky = None
+                if _p2_state_path.is_file():
+                    try:
+                        _p2_raw = json.loads(_p2_state_path.read_text(encoding="utf-8"))
+                        if isinstance(_p2_raw, dict) and _p2_raw.get("layer"):
+                            _p2_sticky = _Phase2StickyState(
+                                layer=str(_p2_raw["layer"]),
+                                strength=float(_p2_raw.get("strength", 0.0)),
+                                turns=int(_p2_raw.get("turns", 0)),
+                                last_event=_p2_raw.get("last_event"),
+                            )
+                    except Exception:
+                        _p2_sticky = None
+
+                _p2_rec = _Phase2LayerJudge().judge(
+                    user_msg,
+                    int(final_lv),
+                    persona,
+                    sticky=_p2_sticky,
+                    now=turn_now,
+                )
+                _p2_next = _p2_rec.sticky_state
+                _p2_state_path.write_text(
+                    json.dumps(
+                        {
+                            "seq": int(seq),
+                            "ts": now_iso,
+                            "layer": _p2_next.layer,
+                            "strength": _p2_next.strength,
+                            "turns": _p2_next.turns,
+                            "last_event": _p2_next.last_event,
+                        },
+                        ensure_ascii=False,
+                    ),
+                    encoding="utf-8",
+                )
+                _p2_chosen = _p2_rec.chosen or "baseline"
+                phase2_shadow_fields = {
+                    "phase2_shadow_layer": _p2_chosen,
+                    "phase2_shadow_reason": _p2_rec.reason,
+                    "phase2_shadow_agree": (_p2_chosen == active_layer),
+                    "phase2_shadow_candidates": [
+                        {
+                            "layer": c["layer"],
+                            "score": c["score"],
+                            "explicit_hit": c["explicit_hit"],
+                            "gated_out": c["gated_out"],
+                            "matched_rules": list(c["matched_rules"]),
+                        }
+                        for c in _p2_rec.candidates
+                    ],
+                    "phase2_shadow_scores": dict(_p2_rec.scores),
+                }
+            except Exception:
+                phase2_shadow_fields = {
+                    "phase2_shadow_layer": None,
+                    "phase2_shadow_reason": None,
+                    "phase2_shadow_agree": None,
+                    "phase2_shadow_candidates": [],
+                    "phase2_shadow_scores": {},
+                }
             last_turn_path.write_text(
                 json.dumps({"seq": seq, "ts": now_iso, "level": final_lv, "active_layer": active_layer}, ensure_ascii=False),
                 encoding="utf-8",
@@ -527,6 +602,7 @@ def main() -> None:
                     **r4_fields,
                     **prob_fields,
                     **evo_shadow_fields,
+                    **phase2_shadow_fields,
                 }, ensure_ascii=False) + "\n")
 
             card = (
