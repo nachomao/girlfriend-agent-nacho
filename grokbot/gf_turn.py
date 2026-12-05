@@ -8,10 +8,9 @@ import io
 import json
 import os
 import re
-import sqlite3
 import sys
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -62,11 +61,11 @@ from src.core.graph_memory import GraphMemoryEngine
 from src.core.memory import MemoryEngine
 from src.core.models import ChatRequest, RelationshipState, SessionMemory
 from src.core.persona import PersonaEngine, resolve_trusted_level
+from src.core.relationship_store import RelationshipStore, read_last_turn, write_transaction
 from src.core.soul import SoulEngine
 from src.core.state_manager import StateManager
 
 
-_SETTLEMENT_DB = "gf_turn_settlement.sqlite3"
 _FALLBACK_FRAME = "=== GF_TURN_FALLBACK ==="
 _FALLBACK_PERSONA = "冷淡但必须回话、接住对方话里的具体内容，不回无内容空句，绝不出戏。"
 
@@ -112,84 +111,11 @@ class TurnIdConflict(ValueError):
     """The caller reused an event ID with a different MSG or PREV."""
 
 
-@contextmanager
-def _write_transaction(conn):
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        yield
-
-
-def _read_last_turn(data_root: Path) -> dict:
-    try:
-        value = json.loads((data_root / "last_turn.json").read_text(encoding="utf-8"))
-        return value if isinstance(value, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _legacy_seq(data_root: Path, last_turn: dict) -> int:
-    seq = last_turn.get("seq", 0)
-    highest = seq if type(seq) is int else 0
-    try:
-        with (data_root / "turn_audit.jsonl").open(encoding="utf-8", errors="replace") as f:
-            for count, line in enumerate(f, 1):
-                highest = max(highest, count)
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(row, dict):
-                    for key in ("seq", "turn_seq"):
-                        seq = row.get(key)
-                        if type(seq) is int:
-                            highest = max(highest, seq)
-    except OSError:
-        pass
-    return highest
-
-
-def _init_settlement(conn, cfg: Config, data_root: Path) -> None:
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS relationship (
-            singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-            state_json TEXT NOT NULL,
-            legacy_json TEXT,
-            legacy_seq INTEGER NOT NULL
-        )
-    """)
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS settled_turn (
-            seq INTEGER PRIMARY KEY,
-            turn_id TEXT UNIQUE,
-            input_hash TEXT NOT NULL,
-            ts TEXT NOT NULL,
-            prev_layer TEXT,
-            active_layer TEXT NOT NULL,
-            state_json TEXT NOT NULL,
-            session_json TEXT NOT NULL,
-            card TEXT
-        )
-    """)
-    if conn.execute("SELECT 1 FROM relationship WHERE singleton = 1").fetchone():
-        return
-
-    # Exclusive data-directory cutover. The old JSON and Git history stay in place.
-    try:
-        legacy_json = Path(cfg.relationship_config_path).read_bytes().decode("utf-8")
-    except FileNotFoundError:
-        legacy_json = None
-    rel = RelationshipState() if legacy_json is None else RelationshipState.model_validate_json(legacy_json)
-    conn.execute(
-        "INSERT INTO relationship VALUES (1, ?, ?, ?)",
-        (rel.model_dump_json(), legacy_json, _legacy_seq(data_root, _read_last_turn(data_root))),
-    )
-
-
 def _settle_turn(conn, data_root, turn_id, input_hash, user_msg, prev_reply, turn_now, persona, service):
-    state = conn.execute("SELECT state_json, legacy_seq FROM relationship WHERE singleton = 1").fetchone()
-    previous = conn.execute("SELECT seq, active_layer FROM settled_turn ORDER BY seq DESC LIMIT 1").fetchone()
-    seq = (previous["seq"] if previous else state["legacy_seq"]) + 1
-    prev_layer = previous["active_layer"] if previous else _read_last_turn(data_root).get("active_layer")
+    state = conn.execute("SELECT state_json FROM relationship WHERE singleton = 1").fetchone()
+    previous = conn.execute("SELECT active_layer FROM settled_turn ORDER BY seq DESC LIMIT 1").fetchone()
+    seq = RelationshipStore.latest_seq(conn) + 1
+    prev_layer = previous["active_layer"] if previous else read_last_turn(data_root).get("active_layer")
     rel = RelationshipState.model_validate_json(state["state_json"])
     preview_layer = detect_active_layer(user_msg, resolve_trusted_level(rel.current_level), persona)
     itype, topics, emotion = _classify(user_msg, preview_layer)
@@ -205,7 +131,7 @@ def _settle_turn(conn, data_root, turn_id, input_hash, user_msg, prev_reply, tur
     )
     state_json = rel.model_dump_json()
     active_layer = (rel.active_layer or "baseline") if persona.speech_style_by_level else "baseline"
-    conn.execute("UPDATE relationship SET state_json = ? WHERE singleton = 1", (state_json,))
+    RelationshipStore.write_state(conn, state_json)
     conn.execute(
         "INSERT INTO settled_turn (seq, turn_id, input_hash, ts, prev_layer, active_layer, state_json, session_json) "
         "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -225,23 +151,6 @@ def _chat_request(user_msg, prev_reply, itype, prev_layer):
     )
 
 
-def _load_settled_relationship(data_root: Path) -> dict | None:
-    path = data_root / _SETTLEMENT_DB
-    if not path.is_file():
-        return None
-    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as conn:
-        initialized = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'relationship'"
-        ).fetchone()
-        if not initialized:
-            return None
-        row = conn.execute("SELECT state_json, legacy_json FROM relationship WHERE singleton = 1").fetchone()
-        if row is None:
-            return None
-        original = json.loads(row[1]) if row[1] is not None else {}
-        return {**original, **json.loads(row[0])}
-
-
 @contextmanager
 def _best_effort(label: str):
     try:
@@ -255,7 +164,7 @@ def _run_audit(data_dir: str | None) -> None:
     audit_path = Path(cfg.data_dir) / "data" / "turn_audit.jsonl"
     rel_path = Path(cfg.relationship_config_path)
     soul_path = Path(cfg.soul_db_path)
-    rel = _load_settled_relationship(audit_path.parent)
+    rel = RelationshipStore(cfg).export_snapshot()
     if rel is None:
         rel = json.loads(rel_path.read_text(encoding="utf-8")) if rel_path.is_file() else {}
     audit_turns = 0
@@ -306,20 +215,16 @@ def _resolve_now(args) -> datetime:
 
 
 def _run_turn(cfg, data_root, turn_id, user_msg, prev_reply, turn_now):
-    data_root.mkdir(parents=True, exist_ok=True)
-    # Keep context, legacy sidecars and runtime initialization serialized across
-    # processes, even across the formal commit. This database holds only a lock.
-    with closing(sqlite3.connect(data_root / "gf_turn.lock", timeout=120)) as guard:
-        with _write_transaction(guard):
-            return _run_locked_turn(cfg, data_root, turn_id, user_msg, prev_reply, turn_now)
+    store = RelationshipStore(cfg)
+    with store.guard():
+        return _run_locked_turn(cfg, store, data_root, turn_id, user_msg, prev_reply, turn_now)
 
 
-def _run_locked_turn(cfg, data_root, turn_id, user_msg, prev_reply, turn_now):
-    with closing(sqlite3.connect(data_root / _SETTLEMENT_DB, timeout=30)) as conn:
-        conn.row_factory = sqlite3.Row
+def _run_locked_turn(cfg, store, data_root, turn_id, user_msg, prev_reply, turn_now):
+    with store.connect() as conn:
         input_hash = hashlib.sha256(json.dumps([user_msg, prev_reply]).encode("utf-8")).hexdigest()
-        with _write_transaction(conn):
-            _init_settlement(conn, cfg, data_root)
+        with write_transaction(conn):
+            store.initialize(conn)
             turn = None
             if turn_id is not None:
                 turn = conn.execute("SELECT * FROM settled_turn WHERE turn_id = ?", (turn_id,)).fetchone()
@@ -353,7 +258,7 @@ def _run_locked_turn(cfg, data_root, turn_id, user_msg, prev_reply, turn_now):
 
 def _finish_turn(conn, cfg, data_root, turn, persona, service, user_msg, prev_reply):
     seq = turn["seq"]
-    latest = seq == conn.execute("SELECT MAX(seq) FROM settled_turn").fetchone()[0]
+    latest = seq == RelationshipStore.latest_seq(conn)
     session = SessionMemory.model_validate_json(turn["session_json"])
     rel = RelationshipState.model_validate_json(turn["state_json"])
     req = _chat_request(user_msg, prev_reply, session.interaction_type, turn["prev_layer"])
@@ -786,7 +691,7 @@ def main() -> None:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(
         prog="gf-turn",
-        epilog="Use a data directory dedicated to this gf-turn version for relationship writes.",
+        epilog="Use the same data directory as the shared SQLite MCP server.",
     )
     ap.add_argument("message", nargs="?", default=None)
     ap.add_argument("--prev", default=None)
@@ -804,7 +709,9 @@ def main() -> None:
     cfg = Config(data_dir=args.data_dir)
     data_root = Path(cfg.data_dir) / "data"
     if args.export_relationship is not None:
-        rel = _load_settled_relationship(data_root)
+        if args.export_relationship.resolve() == Path(cfg.relationship_config_path).resolve():
+            ap.error("export must use a new path outside the active relationship.json")
+        rel = RelationshipStore(cfg).export_snapshot()
         if rel is None:
             ap.error("settlement database has no migrated relationship")
         with args.export_relationship.open("x", encoding="utf-8") as f:

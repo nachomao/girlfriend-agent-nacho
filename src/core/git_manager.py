@@ -3,6 +3,9 @@ import os
 from git import Repo
 from git.exc import GitCommandError
 
+from src.core.config import Config
+from src.core.relationship_store import ROLLBACK_MESSAGE, RelationshipStore
+
 
 class GitManager:
     def __init__(self, data_dir: str):
@@ -72,22 +75,26 @@ class GitManager:
         return result
 
     def checkout(self, commit_hash: str) -> None:
-        repo = self.repo
-        # Partial checkout: only config/ and data/evolution_log/
-        for prefix in ["config", os.path.join("data", "evolution_log")]:
-            full_path = os.path.join(self.repo_path, prefix)
-            if os.path.isdir(full_path):
-                # Check if this path exists in the target commit
-                try:
-                    repo.git.ls_tree(commit_hash, prefix.replace(os.sep, "/"))
-                    repo.git.checkout(commit_hash, "--", prefix.replace(os.sep, "/"))
-                except GitCommandError:
-                    # Path doesn't exist in target commit, skip
-                    pass
+        store = RelationshipStore(Config(data_dir=self.data_dir))
+        with store.legacy_only(ROLLBACK_MESSAGE):
+            repo = self.repo
+            # Partial checkout: only config/ and data/evolution_log/
+            for prefix in ["config", os.path.join("data", "evolution_log")]:
+                full_path = os.path.join(self.repo_path, prefix)
+                if os.path.isdir(full_path):
+                    # Check if this path exists in the target commit
+                    try:
+                        repo.git.ls_tree(commit_hash, prefix.replace(os.sep, "/"))
+                        repo.git.checkout(commit_hash, "--", prefix.replace(os.sep, "/"))
+                    except GitCommandError:
+                        # Path doesn't exist in target commit, skip
+                        pass
 
     def revert_last(self) -> None:
-        repo = self.repo
-        repo.git.revert("HEAD", no_edit=True)
+        store = RelationshipStore(Config(data_dir=self.data_dir))
+        with store.legacy_only(ROLLBACK_MESSAGE):
+            repo = self.repo
+            repo.git.revert("HEAD", no_edit=True)
 
     def get_evolution_commits(self) -> list[dict]:
         """获取进化相关的commit列表（commit message 以 'evolution:' 开头）"""
@@ -104,16 +111,18 @@ class GitManager:
 
     def revert_evolution_commit(self, commit_hash: str | None = None) -> bool:
         """回退单个进化commit。如果 commit_hash 为 None，回退最近的进化commit。"""
-        repo = self.repo
-        try:
-            if commit_hash:
-                repo.git.revert(commit_hash, no_edit=True)
-            else:
-                # 找到最近的进化commit
-                evo_commits = self.get_evolution_commits()
-                if not evo_commits:
-                    return False
-                repo.git.revert(evo_commits[0]["hash"], no_edit=True)
-            return True
-        except GitCommandError:
-            return False
+        store = RelationshipStore(Config(data_dir=self.data_dir))
+        with store.legacy_only(ROLLBACK_MESSAGE):
+            repo = self.repo
+            try:
+                if commit_hash:
+                    repo.git.revert(commit_hash, no_edit=True)
+                else:
+                    # 找到最近的进化commit
+                    evo_commits = self.get_evolution_commits()
+                    if not evo_commits:
+                        return False
+                    repo.git.revert(evo_commits[0]["hash"], no_edit=True)
+                return True
+            except GitCommandError:
+                return False

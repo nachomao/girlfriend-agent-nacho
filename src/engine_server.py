@@ -31,10 +31,10 @@ async def lifespan(app: FastAPI):
     config.ensure_dirs()
 
     git_mgr = GitManager(data_dir=config.data_dir)
-    git_mgr.init_repo()
-
     state_mgr = StateManager(config)
-    persona = state_mgr.load_or_init_persona()
+    with state_mgr.relationship_store.guard():
+        git_mgr.init_repo()
+        persona = state_mgr.load_or_init_persona()
     relationship = state_mgr.load_or_init_relationship()
 
     app.state.config = config

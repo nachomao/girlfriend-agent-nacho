@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sqlite3
@@ -44,8 +45,8 @@ def turn_cli(tmp_path):
     )
     data_dir = tmp_path / "agent data"
 
-    def run(*args, feed=None, fault=None):
-        entry = [str(ENTRY)] if fault is None else ["-c", fault]
+    def run(*args, feed=None, fault=None, script=ENTRY):
+        entry = [str(script)] if fault is None else ["-c", fault]
         return subprocess.run(
             [sys.executable, "-B", *entry, "--data-dir", str(data_dir), *args],
             cwd=tmp_path,
@@ -247,17 +248,22 @@ def test_legacy_migration_stdin_length_rule_and_export(turn_cli):
     assert legacy_path.read_bytes() == legacy
 
 
-    # The legacy reader can boot against the exported state after the offline swap.
+    # Once the database has been archived, the legacy reader uses the exported state.
     from src.core.config import Config
     from src.core.state_manager import StateManager
 
     legacy_backup = legacy_path.with_suffix(".before-rollback.json")
     legacy_path.rename(legacy_backup)
+    result = run("--export-relationship", str(legacy_path))
+    assert result.returncode == 2 and "active relationship.json" in result.stderr
     export.replace(legacy_path)
+    db = data / "gf_turn_settlement.sqlite3"
+    archived = db.rename(db.with_suffix(".sqlite3.backup"))
     restored = StateManager(Config(data_dir=str(data_dir))).load_relationship()
     assert restored.model_dump() == state
     assert legacy_backup.read_bytes() == legacy
-    assert read_db(data_dir)[1] == turns
+    with closing(sqlite3.connect(archived)) as conn:
+        assert conn.execute("SELECT seq, turn_id, card FROM settled_turn ORDER BY seq").fetchall() == turns
 
 
 @pytest.mark.parametrize(
@@ -343,3 +349,250 @@ def test_replay_reuses_card_with_persona_and_memory(turn_cli, monkeypatch):
     assert card(run(*args), 1) == rendered
     assert engine.collection.get(ids=[memory_id])["metadatas"][0] == before
     assert len(engine.load_recent_sessions()) == 1
+
+
+MAINTENANCE_CLI = REPO / "grokbot" / "gf_soul_cli.py"
+
+
+@pytest.fixture
+def shared_mcp(turn_cli, monkeypatch):
+    from src import mcp_server
+    from src.core.config import Config
+
+    data_dir, _ = turn_cli
+    config = Config(data_dir=str(data_dir))
+    monkeypatch.setenv("GIRLFRIEND_LIGHTWEIGHT_MEMORY", "true")
+    monkeypatch.setattr(mcp_server, "get_config", lambda: config)
+    monkeypatch.setattr(mcp_server, "_engines", None)
+
+    def call(name, **arguments):
+        result = asyncio.run(mcp_server.call_tool(name, arguments))
+        return json.loads(result[0].text)
+
+    return config, call
+
+
+def seed_legacy(config, **entries):
+    path = Path(config.relationship_config_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(entries), encoding="utf-8")
+    return path
+
+
+def unkeyed_turns(data_dir):
+    with closing(sqlite3.connect(data_dir / "data" / "gf_turn_settlement.sqlite3")) as conn:
+        return conn.execute("SELECT seq, source FROM relationship_event ORDER BY seq").fetchall()
+
+
+def test_mcp_migrates_and_shares_level_points_and_prev_with_gf_turn(turn_cli, shared_mcp):
+    data_dir, run = turn_cli
+    config, mcp = shared_mcp
+    legacy = seed_legacy(config, intimacy_points=23, nickname="original", old_extra={"keep": True})
+    original = legacy.read_bytes()
+    data_root = data_dir / "data"
+    data_root.mkdir()
+    (data_root / "last_turn.json").write_text('{"seq": 4, "active_layer": "control"}', encoding="utf-8")
+
+    def status():
+        value = mcp("status_girlfriend")
+        assert value["nickname"] == "original"
+        return value["current_level"], value["intimacy_points"]
+
+    assert status() == (0, 23)
+    first = mcp("chat_girlfriend", user_message="hello")
+    assert set(first) == {"persona_prompt", "memory_fragments", "relationship_summary", "de_ai_instructions"}
+    assert status() == (0, 24)
+
+    args = ("--turn-id", "groks-first")
+    feed = "PREV: previous Grok reply\nMSG: hello\n"
+    rendered = card(run(*args, feed=feed), 6)
+    assert "Lv1" in rendered
+    assert status() == (1, 0)
+    for points in (1, 2):
+        response = mcp("chat_girlfriend", user_message="hello", level=1, interaction_type="daily_chat")
+        assert "Lv1" in response["relationship_summary"]
+        assert status() == (1, points)
+    assert card(run(*args, feed=feed), 6) == rendered
+    assert status() == (1, 2)
+    assert mcp("evolve_progress_girlfriend")["level"] == 1
+    card(run("--turn-id", "groks-second", "--prev", "Grok second reply", "hello"), 9)
+
+    state, turns = read_db(data_dir)
+    assert state["recent_reply_records"] == [
+        {"length": len("previous Grok reply"), "layer": "control"},
+        {"length": len("Grok second reply"), "layer": "baseline"},
+    ]
+    assert [(row[0], row[1]) for row in turns] == [(6, "groks-first"), (9, "groks-second")]
+    assert unkeyed_turns(data_dir) == [(5, "mcp"), (7, "mcp"), (8, "mcp")]
+    audit = json.loads(run("--audit").stdout)
+    assert (audit["current_level"], audit["intimacy_points"]) == status() == (1, 3)
+    assert audit["last_audit"]["seq"] == 9
+    assert legacy.read_bytes() == original
+
+
+def test_concurrent_mcp_and_gf_turn_share_atomic_settlement(turn_cli, shared_mcp):
+    data_dir, run = turn_cli
+    config, mcp = shared_mcp
+    legacy = seed_legacy(config, intimacy_points=4)
+    original = legacy.read_bytes()
+    assert mcp("status_girlfriend")["intimacy_points"] == 4
+
+    def mcp_turns():
+        return [mcp("chat_girlfriend", user_message="same text") for _ in range(4)]
+
+    ids = ["repeated", "distinct-a", "distinct-b", "repeated"]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        pending_mcp = pool.submit(mcp_turns)
+        pending_gf = [pool.submit(run, "--turn-id", event_id, "same text") for event_id in ids]
+        gf_results = [pending.result() for pending in pending_gf]
+        mcp_results = pending_mcp.result()
+
+    assert all(result.returncode == 0 for result in gf_results), [result.stderr for result in gf_results]
+    assert gf_results[0].stdout == gf_results[-1].stdout
+    assert all("relationship_summary" in result for result in mcp_results)
+    state, gf_turns = read_db(data_dir)
+    mcp_turns = unkeyed_turns(data_dir)
+    assert state["intimacy_points"] == 11
+    assert state["daily_intimacy_gained"] == 7
+    assert state["attributes"]["care"] == 3.5
+    seqs = sorted([row[0] for row in gf_turns] + [row[0] for row in mcp_turns])
+    assert seqs == list(range(1, 8))
+    audits = (data_dir / "data" / "turn_audit.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["seq"] for line in audits] == seqs
+    assert legacy.read_bytes() == original
+
+
+def test_existing_gf_schema_and_pending_card_survive_mcp_write(turn_cli, shared_mcp):
+    data_dir, run = turn_cli
+    config, mcp = shared_mcp
+    legacy = seed_legacy(config, intimacy_points=7)
+    first_args = ("--turn-id", "old-card", "first")
+    first_card = card(run(*first_args), 1)
+    crash = """
+import os
+from grokbot import gf_turn
+gf_turn._finish_turn = lambda *args: os._exit(92)
+gf_turn.main()
+"""
+    pending_args = ("--turn-id", "old-pending", "--prev", "first reply", "second")
+    assert run(*pending_args, fault=crash).returncode == 92
+    data_root = data_dir / "data"
+    with closing(sqlite3.connect(data_root / "gf_turn_settlement.sqlite3")) as conn, conn:
+        conn.execute("DROP TABLE relationship_event")  # The pre-sharing schema has only the two original tables.
+    # Simulate divergent archived JSON from an earlier local build. The settled SQLite state wins.
+    legacy.write_text('{"intimacy_points": 100}', encoding="utf-8")
+    original = legacy.read_bytes()
+    assert mcp("status_girlfriend")["intimacy_points"] == 9
+    assert "relationship_summary" in mcp("chat_girlfriend", user_message="third")
+    assert mcp("status_girlfriend")["intimacy_points"] == 10
+    audit_path = data_root / "turn_audit.jsonl"
+    last_before_retry = (data_root / "last_turn.json").read_bytes()
+    audit_before_retry = audit_path.read_bytes()
+    assert card(run(*first_args), 1) == first_card
+    recovered = card(run(*pending_args), 2)
+    assert card(run(*pending_args), 2) == recovered
+    assert (data_root / "last_turn.json").read_bytes() == last_before_retry
+    assert audit_path.read_bytes() == audit_before_retry
+    assert read_db(data_dir)[0]["intimacy_points"] == 10
+    assert unkeyed_turns(data_dir) == [(3, "mcp")]
+    assert legacy.read_bytes() == original
+
+
+def test_failed_initialization_keeps_legacy_writes_closed(turn_cli, shared_mcp):
+    from src.core.models import RelationshipState
+    from src.core.relationship_store import SharedRelationshipError
+    from src.core.state_manager import StateManager
+
+    data_dir, run = turn_cli
+    config, mcp = shared_mcp
+    legacy = seed_legacy(config)
+    legacy.write_bytes(b"{invalid")
+    result = mcp("chat_girlfriend", user_message="first")
+    assert "ValidationError" in result["error"]
+    with closing(sqlite3.connect(data_dir / "data" / "gf_turn_settlement.sqlite3")) as conn:
+        assert conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall() == []
+
+    with pytest.raises(SharedRelationshipError, match="atomic mutation"):
+        StateManager(config).save_relationship(RelationshipState(intimacy_points=100))
+    with pytest.raises(ValueError):
+        StateManager(config).update_relationship(lambda rel: rel.model_copy(update={"intimacy_points": 100}))
+    assert run("--audit").returncode != 0
+    assert run("--turn-id", "will-retry", "first").returncode == 1
+    assert legacy.read_bytes() == b"{invalid"
+
+    seed_legacy(config, intimacy_points=6)
+    assert mcp("status_girlfriend")["intimacy_points"] == 6
+    card(run("--turn-id", "will-retry", "first"), 1)
+    assert mcp("status_girlfriend")["intimacy_points"] == 7
+
+
+def test_api_and_maintenance_use_shared_state_and_reject_git_rollback(turn_cli, shared_mcp, monkeypatch):
+    from httpx import ASGITransport, AsyncClient
+    from starlette.datastructures import State
+
+    from src import engine_server
+    from src.core.git_manager import GitManager
+    from src.core.relationship_store import SharedRelationshipError
+
+    data_dir, run = turn_cli
+    config, mcp = shared_mcp
+    legacy = seed_legacy(config, intimacy_points=5)
+    original = legacy.read_bytes()
+    monkeypatch.setattr(engine_server, "get_config", lambda: config)
+    monkeypatch.setattr(engine_server.app, "state", State())
+
+    async def call_api():
+        # Start the legacy API before SQLite exists to exercise a live cutover.
+        async with engine_server.lifespan(engine_server.app):
+            async with AsyncClient(transport=ASGITransport(app=engine_server.app), base_url="http://test") as api:
+                assert (await api.get("/status")).json()["intimacy_points"] == 5
+                card(run("--turn-id", "cutover", "first"), 1)
+                assert (await api.get("/status")).json()["intimacy_points"] == 6
+                chat = await api.post("/chat", json={
+                    "user_message": "API chat",
+                    "level": 1,
+                    "interaction_type": "daily_chat",
+                })
+                assert chat.status_code == 200, chat.text
+                assert (await api.post("/evolve")).json()["intimacy"] == 7
+                assert (await api.get("/evolve/progress")).json()["level"] == 0
+
+                old_commit = engine_server.app.state.git_manager.log()[-1]["hash"]
+                for route in ("/rollback", "/evolve/revert", "/evolve/revert-to"):
+                    response = await api.post(route, json={"commit_hash": old_commit})
+                    assert response.status_code == 409
+                    assert "--export-relationship" in response.json()["detail"]
+                return old_commit
+
+    old_commit = asyncio.run(call_api())
+    for tool, args in (
+        ("rollback_girlfriend", {"commit_hash": old_commit}),
+        ("evolve_revert_girlfriend", {}),
+        ("evolve_revert_to_girlfriend", {"commit_hash": old_commit}),
+    ):
+        assert "--export-relationship" in mcp(tool, **args)["error"]
+    assert mcp("evolve_run_girlfriend")["intimacy"] == 7
+    git = GitManager(str(data_dir))
+    for revert in (
+        lambda: git.checkout(old_commit),
+        git.revert_last,
+        git.revert_evolution_commit,
+    ):
+        with pytest.raises(SharedRelationshipError, match="--export-relationship"):
+            revert()
+
+    def cli(*args):
+        result = run(*args, script=MAINTENANCE_CLI)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert cli("status")["relationship"]["intimacy_points"] == 7
+    assert "Lv0" in cli("chat", "maintenance chat", "--json")["relationship_summary"]
+    assert cli("evolve")["ok"]
+    assert cli("init", "--template", "default", "--nickname", "new name")["nickname"] == "new name"
+    status = mcp("status_girlfriend")
+    assert (status["nickname"], status["intimacy_points"], status["current_level"]) == ("new name", 8, 0)
+    assert unkeyed_turns(data_dir) == [(2, "api"), (3, "maintenance_cli")]
+    assert legacy.read_bytes() == original
+    denied = run("rollback", old_commit, script=MAINTENANCE_CLI)
+    assert denied.returncode != 0 and "--export-relationship" in denied.stderr

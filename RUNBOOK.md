@@ -39,11 +39,12 @@ export GIRLFRIEND_AGENT_DATA=/path/to/data-root
 <data-root>/
   config/
     persona.json          # 人格定义（模板实例化结果）
-    relationship.json     # 关系等级与亲密度（正式状态，勿手改）
+    relationship.json     # 旧关系状态（共享模式下仅用于首次迁移）
     settings.json         # 运行设置
     prob_hmac.key         # 概率账本 HMAC 密钥（权限 600，见下）
     level_prompts/        # 可选：覆盖内置等级正文
   data/
+    gf_turn_settlement.sqlite3  # 共享模式的正式关系状态与结算记录
     soul.db               # 自我模型/任务等（SQLite WAL）
     turn_audit.jsonl      # 逐轮审计日志
     prob_shadow_state.json / prob_shadow_ledger.db   # 概率影子账本
@@ -184,8 +185,8 @@ curl http://127.0.0.1:8766/health    # 返回 ok 即服务正常
 ### 7.3 备份与回滚
 
 - **备份对象**：整个数据根目录 + 当前代码版本标识（提交哈希）。正式状态都在数据根里，代码可由仓库重建；
-- 任何高风险操作（转正新模板、翻启用开关、进化灰度）之前先做一份带日期的备份，并记录关键文件的 SHA-256（至少覆盖 `config/relationship.json` 与 `data/soul.db`）；
-- **回滚**：停服务 → 用备份覆盖数据根 → 代码切回对应版本 → 启服务 → 调状态工具核对等级/亲密度与备份时一致；
+- 任何高风险操作（转正新模板、翻启用开关、进化灰度）之前先做一份带日期的备份，并记录关键文件的 SHA-256（覆盖 `data/soul.db`，以及共享模式下的 `data/gf_turn_settlement.sqlite3` 或切换前的 `config/relationship.json`）；
+- **回滚**：停服务 → 用备份覆盖数据根 → 代码切回对应版本 → 启服务 → 调状态工具核对等级/亲密度与备份时一致。退回旧入口前按[结算库离线回滚](grokbot/SETTLEMENT_RECOVERY.md#离线回滚)导出状态；
 - 零污染核查：对操作前后做哈希对比，正式状态文件的变化只能来自真实对话轮次，测试与验收一律使用数据根的**副本**（复制到临时目录并改 `GIRLFRIEND_AGENT_DATA` 指向副本）。
 
 ### 7.4 测试

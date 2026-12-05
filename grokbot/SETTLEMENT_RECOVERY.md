@@ -2,25 +2,29 @@
 
 ## 数据目录的部署边界
 
-每个启用新版 `gf_turn` 的数据目录，只能由新版 `gf_turn` 写入正式关系状态。同一目录可运行多个新版 `gf_turn` 进程。它们通过同目录下的 `data/gf_turn.lock` 协调首次初始化、执行卡与影子文件，正式结算仍由 `data/gf_turn_settlement.sqlite3` 的一次事务提交。运行期间保留这两个文件，并使用支持 SQLite 文件锁的本地文件系统。
+将 Grok 的 `gf_turn`、Muse 的 MCP HTTP 服务以及同目录使用的 API 和维护 CLI 指向同一个绝对数据根路径（`GIRLFRIEND_AGENT_DATA` 或 CLI 的 `--data-dir`）。首次新版 MCP 访问关系或 `gf_turn` 结算后，`data/gf_turn_settlement.sqlite3` 是关系状态与正式结算的唯一来源。使用支持 SQLite 文件锁的本地文件系统，运行期间保留数据库与 `data/gf_turn.lock`。
 
-切换前停止使用同一目录的旧版 `gf_turn`、HTTP API 的 chat/evolve/rollback、MCP 的 chat/evolve/rollback、`gf_soul_cli` 的 chat/evolve/init 以及直接改写或通过 Git 恢复 `config/relationship.json` 的脚本。它们需要使用独立的数据目录。依赖旧 JSON 显示实时关系状态的读取入口也应使用独立的目录，或对新版目录改用 `gf_turn --audit`。旧版组件不会自动识别此部署限制。
+升级前暂停共享目录的所有写入口并备份整个目录。所有同目录进程都要同时切到新版。旧进程与直接操作 JSON 或数据目录 Git 的脚本无法识别 SQLite 切换，需停用或改用独立目录。MCP HTTP 继续使用现有服务启动配置和 token 文件。
 
-## 迁移与重试
+## 首次迁移与验证
 
-1. 停止共享写入口并备份数据目录，包括旧 JSON、数据目录的 Git 历史、审计和影子数据。
-2. 第一个新版轮次从旧 JSON 导入关系状态，并在正式结算库保留原始 JSON。首轮提交一起写入导入状态、更新后的状态和已结算记录。旧 JSON 留在原位。整数 `seq` 延续旧审计和 `last_turn.json` 的编号。
-3. 通过 `gf_turn --data-dir <目录> --audit` 核对实时关系。审计是诊断记录，已结算记录以 SQLite 为准。
+1. 首次启用时在同一事务中导入 `config/relationship.json`。数据库中保留原始 JSON，旧文件留在原处，后续关系更新只写 SQLite。已有 `gf_turn` 数据库保留关系状态、执行卡与已结算 ID，并增建其他入口的事件表。若曾让旧 MCP 与旧版 `gf_turn` 并行写入，切换前比对两个来源，现有 SQLite 优先，工具不会自动合并此前的分叉。
+2. 通过 MCP 的 `status_girlfriend` 触发迁移并核对等级与亲密度，再用 `gf_turn --data-dir <目录> --audit` 核对同一状态。损坏或不完整的迁移会报错；若旧 JSON 格式有误，按备份修复迁移输入后重试。活动库丢失时先停写并从 SQLite 备份恢复。
+3. MCP、API 与 CLI 的普通聊天继续累计积分。`gf_soul_cli init --nickname` 更新 SQLite 中的昵称。常规进化读取 SQLite 关系并继续调整人格及进化配置。MCP 状态、API 状态和 CLI 状态都反映当前关系。
 
-调用方可传 `--turn-id <外部事件 ID>`。重试须使用同一 ID、MSG 和 PREV。不同输入复用同一 ID 时，命令以状态码 2 退出。同一 ID 的执行卡最终会保存在结算库供重试。正式提交后的上下文失败以状态码 1 返回，重新调用同一 ID 会继续出卡。省略 ID 时，每次调用都是独立轮次，仍支持位置参数、`--prev` 和原有 stdin 格式。
+## 重试与诊断
 
-审计、会话摘要和影子状态保留原有用途，单独写入。中断可留下缺失的诊断记录。执行卡落库前的重试可能重新读取上下文或重复执行部分影子步骤。若较新的轮次已经提交，较早轮次仍可恢复执行卡，但不会再推进共享影子状态或覆盖最新轮次文件。ID 保护正式结算和执行卡，宿主的生成与发送仍由宿主管理。
+`gf_turn --turn-id <外部事件 ID>` 可用于可重试链路。重试使用同一 ID、MSG 和 PREV。不同输入复用同一 ID 时命令以状态码 2 退出。正式提交后的上下文失败以状态码 1 返回，可用同一 ID 继续生成执行卡。省略 ID 时，每次调用都是独立轮次，仍支持位置参数、`--prev` 和原有 stdin 格式。旧 MCP 请求没有稳定业务 ID。相同请求内容或重复提交依然按独立轮次处理，MCP 超时后无法用请求内容确认是否应重试。
 
-## 回滚到旧入口
+审计、会话摘要和影子数据单独写入。轮次编号由正式库分配，诊断记录允许缺号。中断可留下缺失的诊断记录，执行卡保存前的重试也可能重新读取上下文或重复部分影子步骤。若较新的轮次已提交，较早轮次仍可恢复执行卡，且会跳过旧轮次的共享影子和最新轮次文件写入。稳定 ID 保护正式结算和执行卡，回复生成与发送由宿主管理。
 
-1. 暂停所有入口，先处理需要重试的已结算外部事件。备份数据目录并保留包含已结算 ID 的 SQLite 文件、原始 JSON 和现有审计历史。
-2. 用新版命令将当前关系导出到同一文件系统的新路径。例如 `python grokbot/gf_turn.py --data-dir <目录> --export-relationship <目录>/config/relationship.export.json`。验证导出的等级、积分和关系记录后，将原 `relationship.json` 留档，再用导出的文件原子替换正式 JSON。
-3. 将结算库从活动路径移至归档后，只启动旧入口。旧入口没有事件 ID 去重能力，切换前已处理的事件不要交给它重放。若旧入口已经产生新状态，再次升级前要将旧版期间产生的 JSON 与归档的结算历史一起作为迁移输入评估，直接恢复旧的 SQLite 文件会忽略这段增量。
+## 离线回滚
+
+共享模式下，MCP 的 `rollback_girlfriend`、`evolve_revert_girlfriend` 和 `evolve_revert_to_girlfriend` 返回错误；API 的 `/rollback`、`/evolve/revert` 和 `/evolve/revert-to` 返回 409；`gf_soul_cli rollback` 以非零状态退出。Git 历史仍可查看。恢复完整的关系快照需要停写后从 SQLite 备份恢复。退回旧版关系入口时：
+
+1. 暂停所有入口，先处理需要重试的已结算外部事件。备份数据目录，归档 SQLite、原始 JSON 和现有审计历史。
+2. 导出当前关系到新的独立路径，例如 `python grokbot/gf_turn.py --data-dir <目录> --export-relationship <目录>/config/relationship.export.json`。校验等级、积分和关系记录后，将原 `relationship.json` 留档，再用导出的文件原子替换它。
+3. 把活动路径上的 SQLite 数据库移至归档，只启动旧版入口。JSON 导出不含已结算 ID 或执行卡，避免向旧入口重放已结算事件。旧版产生新状态后，再切回 SQLite 前需评估新增状态和归档事件，直接启用旧 SQLite 会遗漏旧版期间的增量。
 
 ## 已知调用方
 

@@ -265,7 +265,8 @@ class ChatService:
         return relationship.model_copy(update={"recent_reply_records": records[-10:]})
 
     def mutate_state(
-        self, request: ChatRequest, persona: PersonaConfig, relationship: RelationshipState
+        self, request: ChatRequest, persona: PersonaConfig, relationship: RelationshipState,
+        *, record_presence: bool = True,
     ) -> RelationshipState:
         """Phase 1: State mutation (to be called under lock).
 
@@ -308,7 +309,7 @@ class ChatService:
         )
         relationship._resolved_request = request
 
-        if self.soul_engine is not None:
+        if record_presence and self.soul_engine is not None:
             self.soul_engine.record_user_interaction()
 
         return relationship

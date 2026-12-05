@@ -20,12 +20,15 @@ async def chat(req: ChatRequest, request: Request):
 
     # Phase 1: State mutation under lock (minimal hold time)
     async with app.state.state_lock:
-        relationship = chat_service.mutate_state(
-            req, app.state.persona, app.state.relationship
+        relationship = app.state.state_manager.update_relationship(
+            lambda current: chat_service.mutate_state(req, app.state.persona, current, record_presence=False),
+            source="api",
+            legacy_state=app.state.relationship,
         )
-        # Commit state mutation and persist
         app.state.relationship = relationship
-        app.state.state_manager.persist_relationship(app)
+
+    if chat_service.soul_engine is not None:
+        chat_service.soul_engine.record_user_interaction()
 
     # Phase 2: Build context outside lock (using committed snapshot)
     ctx: ChatContext = chat_service.build_context(req, app.state.persona, relationship)

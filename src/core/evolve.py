@@ -4,6 +4,7 @@ from datetime import datetime
 
 from src.core.config import Config
 from src.core.git_manager import GitManager
+from src.core.relationship_store import ROLLBACK_MESSAGE, RelationshipStore, SharedRelationshipError
 from src.core.models import (
     RelationshipState, DeAiDimensions,
     EvolutionLogEntry, SessionMemory, PersonaConfig,
@@ -632,6 +633,8 @@ class EvolveEngine:
 
     def revert_to_version(self, commit_hash: str) -> dict:
         """回退到指定版本的进化状态"""
+        if RelationshipStore(self.config).enabled:
+            raise SharedRelationshipError(ROLLBACK_MESSAGE)
         try:
             # Validate commit exists
             from git import Repo
@@ -659,6 +662,8 @@ class EvolveEngine:
                 "message": f"已回退到版本 {commit_hash[:8]}",
                 "current_persona": persona.personality_base.model_dump(),
             }
+        except SharedRelationshipError:
+            raise
         except Exception as e:
             return {
                 "success": False,

@@ -34,6 +34,7 @@ from src.core.graph_memory import GraphMemoryEngine
 from src.core.memory import MemoryEngine
 from src.core.models import ChatRequest, SessionMemory
 from src.core.persona import PersonaEngine
+from src.core.relationship_store import SharedRelationshipError
 from src.core.soul import SoulEngine, SoulStore
 from src.core.state_manager import StateManager
 
@@ -43,10 +44,10 @@ def _build_runtime(data_dir: str | None = None) -> dict[str, Any]:
     config.ensure_dirs()
 
     git_mgr = GitManager(data_dir=config.data_dir)
-    git_mgr.init_repo()
-
     state_mgr = StateManager(config)
-    persona = state_mgr.load_or_init_persona()
+    with state_mgr.relationship_store.guard():
+        git_mgr.init_repo()
+        persona = state_mgr.load_or_init_persona()
     relationship = state_mgr.load_or_init_relationship()
 
     persona_engine = PersonaEngine(config)
@@ -91,8 +92,9 @@ def cmd_init(args: argparse.Namespace) -> None:
 
     rel = rt["relationship"]
     if args.nickname:
-        rel.nickname = args.nickname
-        rt["state_manager"].save_relationship(rel)
+        rel = rt["state_manager"].update_relationship(
+            lambda current: current.model_copy(update={"nickname": args.nickname}),
+        )
 
     soul = rt["soul_engine"]
     patch_model = soul.store.get_self_model().model_dump()
@@ -131,8 +133,11 @@ def cmd_chat(args: argparse.Namespace) -> None:
         last_assistant_reply=args.last_reply,
         last_reply_layer=args.last_layer,
     )
-    rel = chat_service.mutate_state(req, rt["persona"], rt["relationship"])
-    rt["state_manager"].save_relationship(rel)
+    rel = rt["state_manager"].update_relationship(
+        lambda current: chat_service.mutate_state(req, rt["persona"], current, record_presence=False),
+        source="maintenance_cli",
+    )
+    chat_service.soul_engine.record_user_interaction()
     ctx = chat_service.build_context(req, rt["persona"], rel)
 
     # Optionally save short-term session summary so patterns & care_plan stay fresh
@@ -298,10 +303,10 @@ def _compute_outreach(rt: dict[str, Any], args: argparse.Namespace, res: dict[st
     # relationship level
     level = 0
     try:
-        rel = json.loads((data_dir / "config" / "relationship.json").read_text(encoding="utf-8"))
-        level = int(rel.get("current_level") or 0)
+        level = rt["state_manager"].load_relationship().current_level
     except Exception:
-        pass
+        if rt["state_manager"].relationship_store.enabled:
+            raise
     out["level"] = level
     if level < 2:
         out["reason"] = "level-too-low"
@@ -517,8 +522,7 @@ def cmd_episode_archive(args: argparse.Namespace) -> None:
 def cmd_evolve(args: argparse.Namespace) -> None:
     rt = _build_runtime(args.data_dir)
     sessions = rt["memory_engine"].load_recent_sessions(count=7)
-    rel, log_entry = rt["evolve_engine"].run_evolution_cycle(sessions, rt["relationship"])
-    rt["state_manager"].save_relationship(rel)
+    rel, log_entry = rt["state_manager"].run_evolution(rt["evolve_engine"], sessions)
     direction = rt["evolve_engine"].get_full_evolution_direction(rel)
     _print_output({"ok": True, "log": log_entry.model_dump(), "direction": direction}, True)
 
@@ -750,7 +754,10 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "episode-archive" and not args.data_dir:
         parser.error("episode-archive requires an explicit --data-dir")
-    args.func(args)
+    try:
+        args.func(args)
+    except SharedRelationshipError as exc:
+        raise SystemExit(str(exc)) from exc
 
 
 if __name__ == "__main__":

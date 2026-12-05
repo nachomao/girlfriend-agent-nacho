@@ -34,6 +34,8 @@ from src.core.graph_memory import GraphMemoryEngine
 from src.core.episodic_builder import EpisodicBuilder
 from src.core.state_manager import StateManager
 from src.core.chat_service import ChatService
+from src.core.models import ChatRequest, SessionMemory
+from src.core.relationship_store import ROLLBACK_MESSAGE, RelationshipStore
 from src.core.soul import SoulEngine
 
 server = Server("girlfriend-agent")
@@ -45,11 +47,10 @@ def _init_engines():
     config.ensure_dirs()
 
     git_mgr = GitManager(data_dir=config.data_dir)
-    git_mgr.init_repo()
-
     state_mgr = StateManager(config)
-    persona = state_mgr.load_or_init_persona()
-    relationship = state_mgr.load_or_init_relationship()
+    with state_mgr.relationship_store.guard():
+        git_mgr.init_repo()
+        persona = state_mgr.load_or_init_persona()
 
     persona_engine = PersonaEngine(config)
     memory_engine = MemoryEngine(config)
@@ -67,7 +68,6 @@ def _init_engines():
     return {
         "config": config,
         "persona": persona,
-        "relationship": relationship,
         "persona_engine": persona_engine,
         "memory_engine": memory_engine,
         "evolve_engine": evolve_engine,
@@ -484,6 +484,70 @@ TOOLS = [
 ]
 
 
+def _chat_girlfriend(e, arguments, store: RelationshipStore):
+    chat_service = ChatService(
+        persona_engine=e["persona_engine"],
+        memory_engine=e["memory_engine"],
+        evolve_engine=e["evolve_engine"],
+        graph_engine=e["graph_engine"],
+        soul_engine=e["soul_engine"],
+    )
+    req = ChatRequest(
+        user_message=arguments["user_message"],
+        level=arguments.get("level", 1),
+        interaction_type=arguments.get("interaction_type", "daily_chat"),
+    )
+    persona = e["persona"]
+    # The legacy MCP schema has no caller-provided event ID. Every invocation is a new turn.
+    relationship, seq = store.update_locked(
+        lambda current: chat_service.mutate_state(req, persona, current, record_presence=False),
+        source="mcp",
+    )
+    chat_service.soul_engine.record_user_interaction()
+    ctx = chat_service.build_context(req, persona, relationship)
+    try:
+        from datetime import datetime, timezone
+        from src.core.persona import resolve_trusted_level
+        from src.core.shadow_bridge import build_turn_audit_record, record_shadow_turn
+
+        data_root = store.data_root
+        audit_path = data_root / "turn_audit.jsonl"
+        turn_now = datetime.now(timezone.utc)
+        now_iso = turn_now.isoformat()
+        final_lv = resolve_trusted_level(relationship.current_level)
+        active_layer = ctx["memory_ctx"].get("active_layer") or "baseline"
+        shadow_fields = record_shadow_turn(
+            data_root,
+            user_message=req.user_message,
+            level=final_lv,
+            persona=persona,
+            relationship=relationship,
+            seq=seq,
+            turn_now=turn_now,
+            now_iso=now_iso,
+            active_layer=active_layer,
+        )
+        audit_row = build_turn_audit_record(
+            seq=seq,
+            now_iso=now_iso,
+            user_message=req.user_message,
+            level=final_lv,
+            relationship=relationship,
+            active_layer=active_layer,
+            shadow_fields=shadow_fields,
+        )
+        with audit_path.open("a", encoding="utf-8") as audit:
+            audit.write(json.dumps(audit_row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+    return _json_result({
+        "persona_prompt": ctx["full_prompt"],
+        "memory_fragments": ctx["memory_ctx"].get("memory_fragments", []),
+        "relationship_summary": ctx["rel_summary"],
+        "de_ai_instructions": ctx["de_ai_instructions"],
+    })
+
+
 @server.list_tools()
 async def list_tools():
     return TOOLS
@@ -494,78 +558,16 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
     try:
         e = _get_engines()
         config = e["config"]
+        store = e["state_manager"].relationship_store
 
         # ── Chat ──
         if name == "chat_girlfriend":
-            chat_service = ChatService(
-                persona_engine=e["persona_engine"],
-                memory_engine=e["memory_engine"],
-                evolve_engine=e["evolve_engine"],
-                graph_engine=e["graph_engine"],
-                soul_engine=e["soul_engine"],
-            )
-            from src.core.models import ChatRequest
-            req = ChatRequest(
-                user_message=arguments["user_message"],
-                level=arguments.get("level", 1),
-                interaction_type=arguments.get("interaction_type", "daily_chat"),
-            )
-            relationship = chat_service.mutate_state(req, e["persona"], e["relationship"])
-            e["relationship"] = relationship
-            e["state_manager"].save_relationship(e["relationship"])
-            ctx = chat_service.build_context(req, e["persona"], relationship)
-            try:
-                from datetime import datetime, timezone
-                from pathlib import Path
-                from src.core.persona import resolve_trusted_level
-                from src.core.shadow_bridge import build_turn_audit_record, record_shadow_turn
-
-                _data_root = Path(config.data_dir) / "data"
-                _data_root.mkdir(parents=True, exist_ok=True)
-                _audit_path = _data_root / "turn_audit.jsonl"
-                _turn_now = datetime.now(timezone.utc)
-                _now_iso = _turn_now.isoformat()
-                if _audit_path.is_file():
-                    with _audit_path.open(encoding="utf-8") as _rf:
-                        _seq = sum(1 for _ in _rf) + 1
-                else:
-                    _seq = 1
-                _final_lv = resolve_trusted_level(relationship.current_level)
-                _active_layer = ctx["memory_ctx"].get("active_layer") or "baseline"
-                _shadow_fields = record_shadow_turn(
-                    _data_root,
-                    user_message=req.user_message,
-                    level=_final_lv,
-                    persona=e["persona"],
-                    relationship=relationship,
-                    seq=_seq,
-                    turn_now=_turn_now,
-                    now_iso=_now_iso,
-                    active_layer=_active_layer,
-                )
-                _audit_row = build_turn_audit_record(
-                    seq=_seq,
-                    now_iso=_now_iso,
-                    user_message=req.user_message,
-                    level=_final_lv,
-                    relationship=relationship,
-                    active_layer=_active_layer,
-                    shadow_fields=_shadow_fields,
-                )
-                with _audit_path.open("a", encoding="utf-8") as _af:
-                    _af.write(json.dumps(_audit_row, ensure_ascii=False) + "\n")
-            except Exception:
-                pass
-            return _json_result({
-                "persona_prompt": ctx["full_prompt"],
-                "memory_fragments": ctx["memory_ctx"].get("memory_fragments", []),
-                "relationship_summary": ctx["rel_summary"],
-                "de_ai_instructions": ctx["de_ai_instructions"],
-            })
+            with store.guard():
+                return _chat_girlfriend(e, arguments, store)
 
         # ── Status ──
         if name == "status_girlfriend":
-            rel = e["relationship"]
+            rel = store.load()
             return _json_result({
                 "current_level": rel.current_level,
                 "intimacy_points": rel.intimacy_points,
@@ -699,51 +701,39 @@ async def call_tool(name: str, arguments: dict) -> list[TextContent]:
 
         # ── Evolution ──
         if name == "evolve_run_girlfriend":
-            result = e["evolve_engine"].run_evolution_cycle(
-                e["persona"], e["relationship"]
+            sessions = e["memory_engine"].load_recent_sessions(count=7)
+            if not sessions:
+                sessions = [SessionMemory(conversation_id="auto", interaction_type="daily_chat")]
+            relationship, log_entry = e["state_manager"].run_evolution(
+                e["evolve_engine"], sessions, shared=True,
             )
-            e["state_manager"].save_relationship(e["relationship"])
-            return _json_result(result)
+            e["persona"] = e["state_manager"].load_persona()
+            return _json_result({
+                "adjustments": log_entry.adjustments,
+                "observation": log_entry.observation,
+                "trigger": log_entry.trigger,
+                "level": relationship.current_level,
+                "intimacy": relationship.intimacy_points,
+            })
 
         if name == "evolve_direction_girlfriend":
-            direction = e["evolve_engine"].get_evolution_direction(e["persona"], e["relationship"])
-            return _json_result(direction)
+            return _json_result(e["evolve_engine"].get_full_evolution_direction(store.load()))
 
         if name == "evolve_endings_girlfriend":
-            from src.core.evolve import ENDINGS_LIBRARY
-            return _json_result({"endings": ENDINGS_LIBRARY, "total": len(ENDINGS_LIBRARY)})
+            endings = e["evolve_engine"]._load_endings()
+            return _json_result({"endings": endings, "total": len(endings)})
 
         if name == "evolve_progress_girlfriend":
-            progress = e["evolve_engine"].get_attribute_progress(e["relationship"])
-            return _json_result({"progress": progress, "level": e["relationship"].current_level})
+            relationship = store.load()
+            progress = e["evolve_engine"]._calculate_progress(relationship)
+            return _json_result({"progress": progress, "level": relationship.current_level})
 
         if name == "evolve_history_girlfriend":
             commits = e["git_manager"].get_evolution_commits()
             return _json_result({"commits": commits})
 
-        if name == "evolve_revert_girlfriend":
-            result = e["evolve_engine"].revert_to_version(e["persona"], e["relationship"], "HEAD~1")
-            if result.get("success"):
-                e["persona"] = e["state_manager"].load_persona(config)
-                e["relationship"] = e["state_manager"].load_relationship(config)
-            return _json_result(result)
-
-        if name == "evolve_revert_to_girlfriend":
-            result = e["evolve_engine"].revert_to_version(
-                e["persona"], e["relationship"], arguments["commit_hash"]
-            )
-            if result.get("success"):
-                e["persona"] = e["state_manager"].load_persona(config)
-                e["relationship"] = e["state_manager"].load_relationship(config)
-            return _json_result(result)
-
-        # ── Rollback ──
-        if name == "rollback_girlfriend":
-            commit_hash = arguments["commit_hash"]
-            e["git_manager"].checkout(commit_hash)
-            e["persona"] = e["state_manager"].load_persona()
-            e["relationship"] = e["state_manager"].load_relationship()
-            return _json_result({"status": "ok", "commit_hash": commit_hash})
+        if name in ("evolve_revert_girlfriend", "evolve_revert_to_girlfriend", "rollback_girlfriend"):
+            return _error_result(ROLLBACK_MESSAGE)
 
         # ── Agent Soul Tools ──
         soul = e["soul_engine"]

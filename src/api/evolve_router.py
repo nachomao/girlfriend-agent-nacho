@@ -1,7 +1,8 @@
 # src/api/evolve_router.py
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 
 from src.core.models import SessionMemory
+from src.core.relationship_store import SharedRelationshipError
 
 router = APIRouter()
 
@@ -19,12 +20,10 @@ async def evolve(request: Request):
 
     # Phase 2: State mutation under lock
     async with app.state.state_lock:
-        relationship = app.state.relationship
-        relationship, log_entry = evolve_engine.run_evolution_cycle(sessions, relationship)
-
-        # Commit state mutation and persist
+        relationship, log_entry = app.state.state_manager.run_evolution(
+            evolve_engine, sessions, legacy_state=app.state.relationship,
+        )
         app.state.relationship = relationship
-        app.state.state_manager.persist_relationship(app)
 
     return {
         "adjustments": log_entry.adjustments,
@@ -39,7 +38,10 @@ async def evolve(request: Request):
 async def revert_evolution(request: Request):
     """回退最近一次进化调整"""
     evolve_engine = request.app.state.evolve_engine
-    result = evolve_engine.revert_last_evolution()
+    try:
+        result = evolve_engine.revert_last_evolution()
+    except SharedRelationshipError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     if result["success"]:
         async with request.app.state.state_lock:
@@ -55,7 +57,10 @@ async def revert_to_version(request: Request):
     commit_hash = body.get("commit_hash", "")
 
     evolve_engine = request.app.state.evolve_engine
-    result = evolve_engine.revert_to_version(commit_hash)
+    try:
+        result = evolve_engine.revert_to_version(commit_hash)
+    except SharedRelationshipError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     if result["success"]:
         async with request.app.state.state_lock:
@@ -78,12 +83,10 @@ async def evolution_history(request: Request):
 async def evolve_direction(request: Request):
     """获取当前进化方向
 
-    Read-only endpoint: no lock needed. Safe in asyncio single-thread model because
-    Pydantic model assignment is atomic (no half-write state visible to other coroutines).
-    If switching to multi-thread/multi-process in the future, a read lock must be added here.
+    Read-only endpoint: uses the current relationship snapshot.
     """
     evolve_engine = request.app.state.evolve_engine
-    relationship = request.app.state.relationship
+    relationship = request.app.state.state_manager.current_relationship(request.app)
     return evolve_engine.get_full_evolution_direction(relationship)
 
 
@@ -102,11 +105,9 @@ async def evolve_endings(request: Request):
 async def evolve_progress(request: Request):
     """获取进化进度（各属性进度百分比）
 
-    Read-only endpoint: no lock needed. Safe in asyncio single-thread model because
-    Pydantic model assignment is atomic (no half-write state visible to other coroutines).
-    If switching to multi-thread/multi-process in the future, a read lock must be added here.
+    Read-only endpoint: uses the current relationship snapshot.
     """
     evolve_engine = request.app.state.evolve_engine
-    relationship = request.app.state.relationship
+    relationship = request.app.state.state_manager.current_relationship(request.app)
     progress = evolve_engine._calculate_progress(relationship)
     return {"progress": progress, "level": relationship.current_level}

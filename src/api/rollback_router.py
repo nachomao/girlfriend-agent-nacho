@@ -1,5 +1,7 @@
 # src/api/rollback_router.py
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
+
+from src.core.relationship_store import SharedRelationshipError
 
 router = APIRouter()
 
@@ -12,7 +14,10 @@ async def rollback(request: Request):
     app = request.app
     git_manager = app.state.git_manager
 
-    git_manager.checkout(commit_hash)
+    try:
+        git_manager.checkout(commit_hash)
+    except SharedRelationshipError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     request.app.state.state_manager.reload_all(request.app)
 

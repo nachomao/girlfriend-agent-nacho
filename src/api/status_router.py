@@ -6,7 +6,7 @@ router = APIRouter()
 
 @router.get("/status")
 async def status(request: Request):
-    rel = request.app.state.relationship
+    rel = request.app.state.state_manager.current_relationship(request.app)
     resp = {
         "current_level": rel.current_level,
         "intimacy_points": rel.intimacy_points,
